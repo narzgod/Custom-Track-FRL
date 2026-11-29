@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1d4ed8">
+<title>FRL Map Uploader</title>
+<style>
+:root{--bg:#f5f6f8;--fg:#14161a;--mut:#5d6470;--card:#fff;--bd:#d3d7de;--acc:#1d4ed8;--err:#b42318;--ok:#18794e}
+@media(prefers-color-scheme:dark){:root{--bg:#101215;--fg:#e8eaee;--mut:#98a0ac;--card:#1a1d22;--bd:#343a43;--acc:#5b8cff;--err:#ff8a80;--ok:#5fd39a}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:560px;padding:12px 12px 80px;font:16px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:1.25rem;margin:12px 0 4px}
+h2{font-size:1rem;margin:22px 0 6px}
+input,textarea,button,.btn{font:inherit;width:100%;display:block;padding:11px;margin:5px 0;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg)}
+input[type=checkbox]{width:auto;display:inline-block;margin-right:8px}
+button{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+button.sec,.btn{background:var(--card);border-color:var(--bd);color:var(--fg);font-weight:600;text-align:center}
+button:disabled,.dis{opacity:.45;pointer-events:none}
+.card{display:flex;gap:10px;align-items:center;padding:10px;margin:8px 0;background:var(--card);border:1px solid var(--bd);border-radius:10px}
+.card img{width:96px;height:54px;object-fit:cover;border-radius:6px;background:var(--bd)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips .chip{width:auto;margin:0;padding:6px 14px;border-radius:99px;background:var(--card);color:var(--fg);border-color:var(--bd);font-weight:400}
+.chips .chip.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.shots{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.shots img,.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:var(--bd)}
+.mut{color:var(--mut);font-size:.88rem}
+#msg{position:sticky;top:8px;z-index:5;display:none;padding:10px;border-radius:8px;background:var(--card);border:1px solid var(--bd);word-break:break-word}
+#msg.err{color:var(--err);border-color:var(--err)}
+#msg.ok{color:var(--ok);border-color:var(--ok)}
+</style>
+</head>
+<body>
+<div id="msg"></div>
+<div id="app"></div>
+<script>
+const TITLE = '65C6'; // TitleId PlayFab FR Legends, dari PlayFabSharedSettings.asset di repo
+const HOST = `https://${TITLE}.playfabapi.com`;
+const TAGS = ['Mini','Medium','Large','City','Touge','Park','Circuit','Harbor','Industrial','Fantasy'];
+const STATE = ['Draft','Menunggu review','Disetujui','Ditolak'];
+const S = {sess:'', tok:'', ent:null, maxMB:10, maxCount:10, items:[], cur:null};
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Server kadang membalas camelCase, kadang PascalCase: baca semuanya dengan kunci huruf kecil.
+const lc = o => Array.isArray(o) ? o.map(lc) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k,v]) => [k.toLowerCase(), lc(v)])) : o;
+
+// ---------- versi (aturan sama dengan UGCVersionHelper.cs) ----------
+const parseV = v => { const m = /^(\d{1,3})\.(\d{1,3})$/.exec(v || ''); return m ? [+m[1], +m[2]] : null; };
+const cmpV = (a, b) => {
+  if (!a || !b) return (a ? 1 : 0) - (b ? 1 : 0);
+  const x = parseV(a) || [0,0], y = parseV(b) || [0,0];
+  return x[0] - y[0] || x[1] - y[1];
+};
+const nextV = v => { const p = parseV(v); return !p ? '0.1' : p[1] < 255 ? `${p[0]}.${p[1]+1}` : `${p[0]+1}.0`; };
+console.assert(cmpV('1.10','1.9') > 0 && cmpV('0.1','0.1') === 0 && !parseV('1.2.3') && cmpV('0.1','') > 0 && nextV('1.255') === '2.0', 'cek versi');
+
+// ---------- PlayFab REST ----------
+async function api(path, body, client) {
+  const h = {'Content-Type':'application/json'};
+  if (client) h['X-Authorization'] = S.sess; else if (S.tok) h['X-EntityToken'] = S.tok;
+  let r;
+  try { r = await fetch(HOST + path, {method:'POST', headers:h, body:JSON.stringify(body || {})}); }
+  catch { throw new Error('Tidak bisa menghubungi server FR Legends (diblokir). Biasanya karena halaman dibuka dari pratinjau Claude atau file lokal, atau internet bermasalah. Buka lewat Chrome dari link GitHub Pages.'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.code !== 200) throw new Error(`${j.error || 'HTTP ' + r.status}${j.errorMessage ? ': ' + j.errorMessage : ''}`);
+  return j.data;
+}
+async function fn(name, p) {
+  const d = await api('/CloudScript/ExecuteFunction', {FunctionName:name, FunctionParameter:p, GeneratePlayStreamEvent:false});
+  if (d.FunctionResultTooLarge) throw new Error('Respons server terlalu besar');
+  const r = d.FunctionResult;
+  if (typeof r === 'string' && r) { try { return JSON.parse(r); } catch { return r; } }
+  return r;
+}
+async function upload(files) { // files: [{name, blob, type}]
+  const d = await api('/Catalog/CreateUploadUrls', {Files: files.map(f => ({FileName:f.name}))});
+  const out = [];
+  for (const f of files) {
+    const u = (d.UploadUrls || []).find(x => x.FileName === f.name);
+    if (!u) throw new Error(`Server tidak memberi URL upload untuk ${f.name}`);
+    let r;
+    // shortcut: tanpa bar progres upload, ganti ke XMLHttpRequest jika file makin besar
+    try { r = await fetch(u.Url, {method:'PUT', headers:{'Content-Type':f.type, 'x-ms-blob-type':'BlockBlob'}, body:f.blob}); }
+    catch { throw new Error(`Upload ${f.name} diblokir browser (kemungkinan CORS storage). Coba lewat Chrome, bukan dari file lokal.`); }
+    if (!r.ok) throw new Error(`Upload ${f.name} gagal: HTTP ${r.status}`);
+    out.push(u);
+  }
+  return out;
+}
+
+// ---------- model item ----------
+const mk = (d, p) => {
+  const dp = d.displayproperties || {};
+  return {
+    id:d.id, title:d.title?.neutral || '', desc:d.description?.neutral || '', ver:d.displayversion || '',
+    tags:d.tags || [], images:d.images || [], contents:d.contents || [],
+    state:+(dp.state ?? 0), scene:dp.scenepath || '', approved:dp.approvedversion || '', reject:dp.rejectedreason || '',
+    sizeIos:+dp.sizeios || 0, sizeAnd:+dp.sizeand || 0,
+    pub:p?.displayversion || '', pubRejected:p?.moderation?.status === 'Rejected'
+  };
+};
+const imgs = (it, type) => it.images.filter(i => (i.type || '').toLowerCase() === type && i.url);
+const thumbOf = it => imgs(it, 'thumbnail')[0]?.url || '';
+const canEditMeta = it => it.state === 0 && (!it.pub || (!!parseV(it.ver) && !!parseV(it.pub) && cmpV(it.ver, it.pub) > 0));
+const canSubmit = it => !!it.ver && it.state === 0 && cmpV(it.ver, it.approved) > 0 && it.contents.length > 0;
+function statusText(it) {
+  const draft = `${STATE[it.state] || 'Draft'} (${it.ver || '?'})`;
+  if (!it.pub) return `Belum terbit, ${draft}`;
+  const c = cmpV(it.ver, it.pub);
+  return c > 0 ? `Terbit (${it.pub}${it.pubRejected ? ', ditolak' : ''}) - ${draft}` : `Terbit (${it.pub})`;
+}
+async function load() {
+  const d = await api('/Catalog/GetEntityDraftItems', {Entity:S.ent, Count:50});
+  const drafts = (d.Items || []).filter(i => (i.ContentType || '').toLowerCase() === 'ugc_track').map(lc);
+  const pub = {};
+  if (drafts.length) {
+    try { // jika gagal, daftar tetap tampil tanpa info versi terbit
+      const r = lc(await fn('GetItems', {Ids: drafts.map(i => i.id)}));
+      (r?.items || []).forEach(i => pub[i.id] = i);
+    } catch {}
+  }
+  S.items = drafts.map(i => mk(i, pub[i.id]));
+}
+
+// ---------- gambar: potong & kompres otomatis ----------
+async function toJpeg(file, w, h, max) {
+  const bmp = await createImageBitmap(file);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const k = Math.max(w / bmp.width, h / bmp.height), dw = bmp.width * k, dh = bmp.height * k;
+  c.getContext('2d').drawImage(bmp, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  for (let q = .92; q >= .3; q -= .06) {
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+    if (b.size <= max) return b;
+  }
+  throw new Error(`Gambar tidak bisa dikompres di bawah ${Math.round(max/1024)} KB, pakai gambar yang lebih sederhana`);
+}
+
+// ---------- UI helpers ----------
+function msg(t, kind) { const m = $('msg'); m.textContent = t; m.className = kind || ''; m.style.display = t ? 'block' : 'none'; }
+async function run(label, f) {
+  msg(label + '...');
+  try { await f(); msg('Selesai', 'ok'); setTimeout(() => $('msg').className === 'ok' && msg(''), 2500); }
+  catch (e) { msg('Gagal: ' + e.message, 'err'); }
+}
+const act = (label, f) => run(label, async () => { await f(); await load(); showEdit(S.cur); });
+
+// ---------- layar ----------
+function showLogin() {
+  let u = ''; try { u = localStorage.getItem('frl_user') || ''; } catch {}
+  $('app').innerHTML = `<h1>FRL Map Uploader</h1>
+  <p class="mut">Masuk dengan akun FR Legends yang kamu pakai di Unity (email atau username PlayFab).</p>
+  <input id="u" placeholder="Email atau username" autocomplete="username" value="${esc(u)}">
+  <input id="p" type="password" placeholder="Password" autocomplete="current-password">
+  <button id="go">Masuk</button>
+  <button class="sec" id="tc">Tes koneksi ke server</button>
+  <p class="mut">Aplikasi tidak resmi. Login hanya dikirim ke ${TITLE}.playfabapi.com, tidak ke server lain. Password tidak disimpan.</p>`;
+  $('tc').onclick = async () => {
+    msg('Menguji...');
+    try { await api('/Client/LoginWithPlayFab', {TitleId:TITLE, Username:'tes', Password:'tes'}); }
+    catch (e) { return msg(e.message.startsWith('Tidak bisa') ? e.message : 'Server terjangkau, koneksi OK.', e.message.startsWith('Tidak bisa') ? 'err' : 'ok'); }
+    msg('Server terjangkau, koneksi OK.', 'ok');
+  };
+  $('go').onclick = () => run('Masuk', async () => {
+    const un = $('u').value.trim(), pw = $('p').value;
+    if (!un || !pw) throw new Error('Isi akun dan password');
+    const d = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(un)
+      ? await api('/Client/LoginWithEmailAddress', {TitleId:TITLE, Email:un, Password:pw})
+      : await api('/Client/LoginWithPlayFab', {TitleId:TITLE, Username:un, Password:pw});
+    S.sess = d.SessionTicket; S.tok = d.EntityToken.EntityToken; S.ent = {Id:d.EntityToken.Entity.Id, Type:d.EntityToken.Entity.Type};
+    try { localStorage.setItem('frl_user', un); } catch {}
+    try {
+      const r = await api('/Client/GetUserReadOnlyData', {Keys:['trackModMaxCount','trackModMaxFileMB']}, true);
+      S.maxMB = parseFloat(r.Data?.trackModMaxFileMB?.Value) || 10;
+      S.maxCount = parseInt(r.Data?.trackModMaxCount?.Value) || 10;
+    } catch {}
+    await load(); showList();
+  });
+}
+
+function showList() {
+  S.cur = null;
+  $('app').innerHTML = `<h1>Map saya (${S.items.length}/${S.maxCount})</h1>
+  <button id="new">Map baru</button><button class="sec" id="rf">Muat ulang</button>
+  ${S.items.length ? '' : '<p class="mut">Belum ada map. Ketuk "Map baru" untuk membuat draft pertama.</p>'}
+  ${S.items.map(i => `<div class="card" data-id="${esc(i.id)}"><img src="${esc(thumbOf(i))}" alt=""><div><b>${esc(i.title || '(tanpa nama)')}</b><div class="mut">${esc(statusText(i))}</div></div></div>`).join('')}
+  <button class="sec" id="out">Keluar</button>`;
+  document.querySelectorAll('.card').forEach(c => c.onclick = () => showEdit(c.dataset.id));
+  $('rf').onclick = () => run('Memuat', async () => { await load(); showList(); });
+  $('out').onclick = () => { S.sess = S.tok = ''; S.items = []; showLogin(); };
+  $('new').onclick = () => {
+    const t = (prompt('Nama map (maksimal 20 karakter)') || '').trim();
+    if (!t) return;
+    run('Membuat draft', async () => {
+      if (t.length > 20) throw new Error('Nama maksimal 20 karakter');
+      if (S.items.length >= S.maxCount) throw new Error(`Batas ${S.maxCount} map tercapai`);
+      // ScenePath tidak ada di HP; dibuat dari nama. Tidak berpengaruh ke bundle.
+      const r = lc(await fn('CreateDraftItem', {Title:t, ScenePath:`Assets/Scenes/${t}.unity`}));
+      await load(); showEdit(r?.id || S.items[S.items.length - 1]?.id);
+    });
+  };
+}
+
+function showEdit(id) {
+  const it = S.items.find(x => x.id === id);
+  if (!it) return showList();
+  S.cur = id;
+  const lock = !canEditMeta(it), dis = lock ? 'disabled' : '', dc = lock ? 'dis' : '';
+  const sh = imgs(it, 'screenshot');
+  const slots = Math.min(sh.length + 1, 5);
+  let shots = '';
+  for (let i = 0; i < slots; i++) {
+    shots += `<div>${sh[i] ? `<img src="${esc(sh[i].url)}" alt="">` : ''}
+      <label class="btn ${dc}">${sh[i] ? 'Ganti' : 'Tambah screenshot'}<input type="file" accept="image/*" hidden data-s="${i}"></label>
+      ${sh[i] ? `<button class="sec" data-x="${i}" ${dis}>Hapus</button>` : ''}</div>`;
+  }
+  const bundle = it.contents.length ? `Sudah ada bundle: Android ${it.sizeAnd.toFixed(2)} MB, iOS ${it.sizeIos.toFixed(2)} MB` : 'Belum ada bundle';
+  $('app').innerHTML = `<button class="sec" id="bk">Kembali</button>
+  <h1>${esc(it.title)}</h1><div class="mut">${esc(statusText(it))}</div>
+  ${it.state === 3 && it.reject ? `<p class="mut">Alasan ditolak: ${esc(it.reject)}</p>` : ''}
+  ${lock ? '<p class="mut">Terkunci. Buat versi baru (atau batalkan pengajuan) supaya bisa mengedit.</p>' : ''}
+  <h2>Info map</h2>
+  <input id="t" maxlength="20" value="${esc(it.title)}" ${dis}>
+  <textarea id="d" rows="4" maxlength="2000" placeholder="Deskripsi" ${dis}>${esc(it.desc)}</textarea>
+  <div class="mut">Tag, maksimal 3</div>
+  <div class="chips" id="tg">${TAGS.map(t => `<button class="chip ${it.tags.includes(t) ? 'on' : ''}" data-t="${t}" ${dis}>${t}</button>`).join('')}</div>
+  <button id="sv" ${dis}>Simpan info</button>
+  <h2>Thumbnail</h2>
+  ${thumbOf(it) ? `<img class="thumb" src="${esc(thumbOf(it))}" alt="">` : ''}
+  <label class="btn ${dc}">Pilih thumbnail<input type="file" accept="image/*" hidden id="th"></label>
+  <div class="mut">Otomatis dipotong 480x270 dan dikompres di bawah 100 KB.</div>
+  <h2>Screenshot (maks 5)</h2>
+  <div class="shots">${shots}</div>
+  <div class="mut">Otomatis dipotong 1920x1080 dan dikompres di bawah 500 KB.</div>
+  <h2>Bundle map</h2>
+  <div class="mut">${bundle}. Batas ukuran ${S.maxMB} MB per file.</div>
+  <div class="mut">Bundle Android (wajib)</div><input type="file" id="fa" ${dis}>
+  <div class="mut">Bundle iOS (opsional)</div><input type="file" id="fi" ${dis}>
+  <label style="display:block;margin:8px 0"><input type="checkbox" id="lap" ${dis}>Map ini memakai Lap Manager (lap timing)</label>
+  <button id="ub" ${dis}>Upload bundle</button>
+  <h2>Versi dan pengajuan</h2>
+  <div class="mut">Draft ${esc(it.ver || '-')}, terbit ${esc(it.pub || '-')}</div>
+  <input id="nv" value="${esc(nextV(it.ver))}" ${it.state === 1 ? 'disabled' : ''}>
+  <button class="sec" id="cv" ${it.state === 1 ? 'disabled' : ''}>Buat versi baru</button>
+  ${it.state === 1
+    ? '<button id="cs">Batalkan pengajuan</button>'
+    : `<button id="sb" ${canSubmit(it) ? '' : 'disabled'}>Kirim untuk review</button>`}
+  <button class="sec" id="del">Hapus map</button>`;
+
+  const id_ = it.id;
+  $('bk').onclick = () => run('Memuat', async () => { await load(); showList(); });
+  document.querySelectorAll('#tg .chip').forEach(b => b.onclick = () => {
+    if (!b.classList.contains('on') && document.querySelectorAll('#tg .chip.on').length >= 3) return msg('Maksimal 3 tag', 'err');
+    b.classList.toggle('on');
+  });
+  $('sv').onclick = () => act('Menyimpan', async () => {
+    const t = $('t').value.trim();
+    if (!t) throw new Error('Nama tidak boleh kosong');
+    await fn('UpdateDraftItem', {Id:id_, Title:t, Description:$('d').value, ScenePath:it.scene || `Assets/Scenes/${t}.unity`,
+      Tags:[...document.querySelectorAll('#tg .chip.on')].map(b => b.dataset.t)});
+  });
+  $('th').onchange = e => { const f = e.target.files[0]; if (f) act('Mengunggah thumbnail', async () => {
+    const [u] = await upload([{name:'Thumbnail.jpg', blob:await toJpeg(f, 480, 270, 100 * 1024), type:'image/jpeg'}]);
+    await fn('UpdateDraftFiles', {Id:id_, Thumbnail:{Id:u.Id, Url:u.Url}});
+  }); };
+  const shotList = () => sh.map(s => ({Id:s.id, Type:s.type, Url:s.url}));
+  document.querySelectorAll('input[data-s]').forEach(inp => inp.onchange = e => { const f = e.target.files[0], i = +inp.dataset.s; if (f) act('Mengunggah screenshot', async () => {
+    const [u] = await upload([{name:`Screenshot_${i+1}.jpg`, blob:await toJpeg(f, 1920, 1080, 500 * 1024), type:'image/jpeg'}]);
+    const l = shotList(), n = {Id:u.Id, Url:u.Url};
+    i >= l.length ? l.push(n) : l[i] = n;
+    await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
+  }); });
+  document.querySelectorAll('button[data-x]').forEach(b => b.onclick = () => act('Menghapus screenshot', async () => {
+    const l = shotList(); l.splice(+b.dataset.x, 1);
+    await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
+  }));
+  $('ub').onclick = () => act('Mengunggah bundle', async () => {
+    const a = $('fa').files[0], i = $('fi').files[0], mb = f => f.size / 1048576;
+    if (!a) throw new Error('Pilih bundle Android dulu');
+    for (const f of [a, i].filter(Boolean)) {
+      if ((await f.slice(0, 7).text()) !== 'UnityFS') throw new Error(`${f.name} bukan asset bundle Unity`);
+      if (mb(f) > S.maxMB) throw new Error(`${f.name} ${mb(f).toFixed(2)} MB melebihi batas ${S.maxMB} MB`);
+    }
+    const fs = [{name:'and.track', blob:a, type:'application/octet-stream'}];
+    if (i) fs.unshift({name:'ios.track', blob:i, type:'application/octet-stream'});
+    const us = await upload(fs);
+    const p = {Id:id_, Tracks:us.map(u => ({Id:u.Id, Url:u.Url, Type:u.FileName === 'ios.track' ? 'track_ios' : 'track_and'})),
+      SizeAnd:mb(a), LapTiming:$('lap').checked};
+    if (i) p.SizeIos = mb(i);
+    await fn('UpdateDraftFiles', p);
+  });
+  $('cv').onclick = () => act('Membuat versi', async () => {
+    const nv = $('nv').value.trim(), p = parseV(nv);
+    if (!p || p[0] > 255 || p[1] > 255) throw new Error('Format versi harus mayor.minor, tiap bagian 0-255 (contoh 1.2)');
+    if (parseV(it.ver) && cmpV(nv, it.ver) <= 0) throw new Error(`Versi baru harus lebih besar dari ${it.ver}`);
+    await fn('UpdateItemState', {Id:id_, Op:'NewVersion', DraftVersion:nv});
+  });
+  if ($('sb')) $('sb').onclick = () => confirm('Kirim map ini untuk direview tim FR Legends? Setelah dikirim, map terkunci sampai dibatalkan.') &&
+    act('Mengirim', () => fn('UpdateItemState', {Id:id_, Op:'Submit'}));
+  if ($('cs')) $('cs').onclick = () => act('Membatalkan', () => fn('UpdateItemState', {Id:id_, Op:'CancelSubmit'}));
+  $('del').onclick = () => {
+    if (it.pub) return msg('Map yang sudah terbit tidak bisa dihapus dari sini. Hubungi tim FR Legends.', 'err');
+    if (it.state === 1) return msg('Batalkan pengajuan dulu sebelum menghapus.', 'err');
+    if (confirm(`Hapus "${it.title}" permanen?`)) run('Menghapus', async () => {
+      await fn('UpdateItemState', {Id:id_, Op:'Delete'}); await load(); showList();
+    });
+  };
+}
+
+showLogin();
+</script>
+</body>
+</html>
