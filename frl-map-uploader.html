@@ -25,6 +25,11 @@ button:disabled,.dis{opacity:.45;pointer-events:none}
 .shots{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .shots img,.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:var(--bd)}
 .mut{color:var(--mut);font-size:.88rem}
+.row{display:flex;align-items:center;gap:8px;margin:8px 0}
+.row input{margin:0}
+.zone{display:block}
+details{margin:8px 0}summary{font-weight:600;padding:8px 0}
+textarea.code{font:12px/1.35 monospace}
 #msg{position:sticky;top:8px;z-index:5;display:none;padding:10px;border-radius:8px;background:var(--card);border:1px solid var(--bd);word-break:break-word}
 #msg.err{color:var(--err);border-color:var(--err)}
 #msg.ok{color:var(--ok);border-color:var(--ok)}
@@ -95,7 +100,7 @@ const mk = (d, p) => {
     id:d.id, title:d.title?.neutral || '', desc:d.description?.neutral || '', ver:d.displayversion || '',
     tags:d.tags || [], images:d.images || [], contents:d.contents || [],
     state:+(dp.state ?? 0), scene:dp.scenepath || '', approved:dp.approvedversion || '', reject:dp.rejectedreason || '',
-    sizeIos:+dp.sizeios || 0, sizeAnd:+dp.sizeand || 0,
+    sizeIos:+dp.sizeios || 0, sizeAnd:+dp.sizeand || 0, lap:['true','1'].includes(String(dp.laptiming).toLowerCase()),
     pub:p?.displayversion || '', pubRejected:p?.moderation?.status === 'Rejected'
   };
 };
@@ -143,6 +148,102 @@ async function run(label, f) {
   catch (e) { msg('Gagal: ' + e.message, 'err'); }
 }
 const act = (label, f) => run(label, async () => { await f(); await load(); showEdit(S.cur); });
+
+
+// ---------- Time Attack: aturan sama dengan LapLayout.Build di repo ----------
+// Gerbang & sektor tersimpan DI DALAM bundle (komponen LapManager + LapCheckZone di scene Unity).
+// Server hanya menyimpan satu penanda "laptiming". Panel ini merancang susunannya dan membuat skrip Unity-nya.
+const taDefault = () => ({same:true, sectors:false, zones:['Start_Finish','Gate_1','Gate_2','Gate_3'].map(n => ({n, end:false}))});
+function taCheck(t) {
+  const n = t.zones.length, o = {err:null, warn:null, ends:[]};
+  if (n < 2) { o.err = 'Minimal 2 gerbang'; return o; }
+  if (!t.sectors) return o;
+  if (!t.same) { o.warn = 'Sektor butuh Start/Finish di garis yang sama, sektor dinonaktifkan'; return o; }
+  for (let i = 1; i < n; i++) if (t.zones[i].end) o.ends.push(i);
+  if (!o.ends.length) o.warn = 'Tandai minimal 1 gerbang tengah sebagai akhir sektor, sektor dinonaktifkan';
+  else if (o.ends.length + 1 > 16) { o.warn = 'Maksimal 16 sektor, sektor dinonaktifkan'; o.ends = []; }
+  return o;
+}
+function taRoles(t, c) {
+  const n = t.zones.length, hs = c.ends.length > 0;
+  return t.zones.map((z, i) => {
+    const k = 1 + c.ends.filter(g => g < i).length;
+    if (i === 0) return (t.same ? 'Start/Finish' : 'Start') + (hs ? ` · akhir S${c.ends.length + 1} · awal S1` : '');
+    if (c.ends.includes(i)) return `akhir S${k} · awal S${k + 1}`;
+    if (!t.same && i === n - 1) return 'Finish';
+    return hs ? `di dalam S${k}` : '';
+  });
+}
+function taScript(t) {
+  const c = taCheck(t), q = s => JSON.stringify(s);
+  return `using UnityEditor;
+using UnityEngine;
+
+// Taruh di Assets/Scripts/Editor/, lalu jalankan menu Tools > FRL > Buat Time Attack.
+public static class TimeAttackSetup
+{
+    [MenuItem("Tools/FRL/Buat Time Attack")]
+    static void Create()
+    {
+        var rm = Object.FindObjectOfType<RaceManager>(true);
+        if (!rm) { Debug.LogError("RaceManager tidak ditemukan di scene."); return; }
+        if (Object.FindObjectOfType<LapManager>(true)) { Debug.LogError("Scene sudah punya LapManager. Hapus dulu."); return; }
+        var names = new[] { ${t.zones.map(z => q(z.n)).join(', ')} };
+        var ends = new[] { ${t.zones.map((z, i) => i > 0 && z.end ? 'true' : 'false').join(', ')} };
+        var root = new GameObject("LapManager");
+        Undo.RegisterCreatedObjectUndo(root, "Buat Time Attack");
+        var lm = root.AddComponent<LapManager>();
+        lm.sameStartFinish = ${t.same};
+        lm.enableSectors = ${t.sectors && t.same && c.ends.length > 0};
+        for (int i = 0; i < names.Length; i++)
+        {
+            var g = new GameObject(names[i]);
+            g.transform.SetParent(root.transform, false);
+            g.transform.localPosition = new Vector3(i * 15f, 2f, 0f); // SEMENTARA: pindahkan ke posisi sebenarnya
+            g.transform.localScale = new Vector3(12f, 4f, 1f);       // lebar x tinggi gerbang
+            g.AddComponent<LapCheckZone>().sectorEnd = ends[i];
+        }
+        Undo.RecordObject(rm, "Set lapManager");
+        rm.lapManager = lm;
+        EditorUtility.SetDirty(rm);
+        UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(root.scene);
+        Debug.Log("Time Attack dibuat. Pindahkan tiap gerbang ke posisinya (sumbu Z biru = arah balap).");
+    }
+}
+`;
+}
+console.assert((() => { const t = {same:true, sectors:true, zones:[{n:'a'},{n:'b',end:true},{n:'c'},{n:'d',end:true}]}, c = taCheck(t);
+  return c.ends.join() === '1,3' && taRoles(t, c)[0].includes('S3') && taRoles(t, c)[2] === 'di dalam S2' && taCheck({same:false, sectors:true, zones:t.zones}).warn && taCheck({zones:[{n:'a'}]}).err; })(), 'cek time attack');
+const taKey = id => 'frl_ta_' + id;
+function taLoad(id) { try { const t = JSON.parse(localStorage.getItem(taKey(id))); if (t && Array.isArray(t.zones) && t.zones.length) return t; } catch {} return taDefault(); }
+function taSave(id, t) { try { localStorage.setItem(taKey(id), JSON.stringify(t)); } catch {} }
+function renderTA(id) {
+  const t = S.ta, c = taCheck(t), n = t.zones.length, roles = taRoles(t, c), sec = t.sectors && t.same;
+  $('taBox').innerHTML = `
+    <label class="row"><input type="checkbox" id="ta_same" ${t.same ? 'checked' : ''}>Start dan Finish di garis yang sama</label>
+    <label class="row"><input type="checkbox" id="ta_sec" ${t.sectors ? 'checked' : ''}>Aktifkan sektor (waktu per bagian)</label>
+    ${c.err ? `<div class="mut" style="color:var(--err)">${esc(c.err)}</div>` : ''}${c.warn ? `<div class="mut">${esc(c.warn)}</div>` : ''}
+    ${t.zones.map((z, i) => `<div class="card zone"><b>Gerbang ${i}</b>
+      <input data-n="${i}" value="${esc(z.n)}" maxlength="30">
+      <div class="mut">${esc(roles[i])}</div>
+      ${sec && i > 0 ? `<label class="row"><input type="checkbox" data-e="${i}" ${z.end ? 'checked' : ''}>Akhir sektor di gerbang ini</label>` : ''}
+      ${n > 2 && i > 0 ? `<button class="sec" data-d="${i}">Hapus gerbang</button>` : ''}</div>`).join('')}
+    <button class="sec" id="ta_add" ${n >= 30 ? 'disabled' : ''}>Tambah gerbang</button>
+    <button id="ta_gen" ${c.err ? 'disabled' : ''}>Buat skrip Unity</button>
+    <textarea class="code" id="ta_out" rows="8" readonly style="display:none"></textarea>`;
+  const upd = () => { taSave(id, t); renderTA(id); };
+  $('ta_same').onchange = e => { t.same = e.target.checked; upd(); };
+  $('ta_sec').onchange = e => { t.sectors = e.target.checked; upd(); };
+  document.querySelectorAll('#taBox input[data-n]').forEach(i => i.onchange = () => { t.zones[+i.dataset.n].n = i.value.trim() || `Gate_${i.dataset.n}`; taSave(id, t); });
+  document.querySelectorAll('#taBox input[data-e]').forEach(i => i.onchange = () => { t.zones[+i.dataset.e].end = i.checked; upd(); });
+  document.querySelectorAll('#taBox button[data-d]').forEach(b => b.onclick = () => { t.zones.splice(+b.dataset.d, 1); upd(); });
+  $('ta_add').onclick = () => { t.zones.push({n:`Gate_${t.zones.length}`, end:false}); upd(); };
+  $('ta_gen').onclick = async () => {
+    const o = $('ta_out'); o.value = taScript(t); o.style.display = 'block'; o.select();
+    try { await navigator.clipboard.writeText(o.value); msg('Skrip disalin. Tempel ke file TimeAttackSetup.cs di Unity.', 'ok'); }
+    catch { msg('Salin manual: tekan lama kotak skrip, pilih Pilih semua, lalu Salin.'); }
+  };
+}
 
 // ---------- layar ----------
 function showLogin() {
@@ -223,90 +324,4 @@ function showEdit(id) {
   <textarea id="d" rows="4" maxlength="2000" placeholder="Deskripsi" ${dis}>${esc(it.desc)}</textarea>
   <div class="mut">Tag, maksimal 3</div>
   <div class="chips" id="tg">${TAGS.map(t => `<button class="chip ${it.tags.includes(t) ? 'on' : ''}" data-t="${t}" ${dis}>${t}</button>`).join('')}</div>
-  <button id="sv" ${dis}>Simpan info</button>
-  <h2>Thumbnail</h2>
-  ${thumbOf(it) ? `<img class="thumb" src="${esc(thumbOf(it))}" alt="">` : ''}
-  <label class="btn ${dc}">Pilih thumbnail<input type="file" accept="image/*" hidden id="th"></label>
-  <div class="mut">Otomatis dipotong 480x270 dan dikompres di bawah 100 KB.</div>
-  <h2>Screenshot (maks 5)</h2>
-  <div class="shots">${shots}</div>
-  <div class="mut">Otomatis dipotong 1920x1080 dan dikompres di bawah 500 KB.</div>
-  <h2>Bundle map</h2>
-  <div class="mut">${bundle}. Batas ukuran ${S.maxMB} MB per file.</div>
-  <div class="mut">Bundle Android (wajib)</div><input type="file" id="fa" ${dis}>
-  <div class="mut">Bundle iOS (opsional)</div><input type="file" id="fi" ${dis}>
-  <label style="display:block;margin:8px 0"><input type="checkbox" id="lap" ${dis}>Map ini memakai Lap Manager (lap timing)</label>
-  <button id="ub" ${dis}>Upload bundle</button>
-  <h2>Versi dan pengajuan</h2>
-  <div class="mut">Draft ${esc(it.ver || '-')}, terbit ${esc(it.pub || '-')}</div>
-  <input id="nv" value="${esc(nextV(it.ver))}" ${it.state === 1 ? 'disabled' : ''}>
-  <button class="sec" id="cv" ${it.state === 1 ? 'disabled' : ''}>Buat versi baru</button>
-  ${it.state === 1
-    ? '<button id="cs">Batalkan pengajuan</button>'
-    : `<button id="sb" ${canSubmit(it) ? '' : 'disabled'}>Kirim untuk review</button>`}
-  <button class="sec" id="del">Hapus map</button>`;
-
-  const id_ = it.id;
-  $('bk').onclick = () => run('Memuat', async () => { await load(); showList(); });
-  document.querySelectorAll('#tg .chip').forEach(b => b.onclick = () => {
-    if (!b.classList.contains('on') && document.querySelectorAll('#tg .chip.on').length >= 3) return msg('Maksimal 3 tag', 'err');
-    b.classList.toggle('on');
-  });
-  $('sv').onclick = () => act('Menyimpan', async () => {
-    const t = $('t').value.trim();
-    if (!t) throw new Error('Nama tidak boleh kosong');
-    await fn('UpdateDraftItem', {Id:id_, Title:t, Description:$('d').value, ScenePath:it.scene || `Assets/Scenes/${t}.unity`,
-      Tags:[...document.querySelectorAll('#tg .chip.on')].map(b => b.dataset.t)});
-  });
-  $('th').onchange = e => { const f = e.target.files[0]; if (f) act('Mengunggah thumbnail', async () => {
-    const [u] = await upload([{name:'Thumbnail.jpg', blob:await toJpeg(f, 480, 270, 100 * 1024), type:'image/jpeg'}]);
-    await fn('UpdateDraftFiles', {Id:id_, Thumbnail:{Id:u.Id, Url:u.Url}});
-  }); };
-  const shotList = () => sh.map(s => ({Id:s.id, Type:s.type, Url:s.url}));
-  document.querySelectorAll('input[data-s]').forEach(inp => inp.onchange = e => { const f = e.target.files[0], i = +inp.dataset.s; if (f) act('Mengunggah screenshot', async () => {
-    const [u] = await upload([{name:`Screenshot_${i+1}.jpg`, blob:await toJpeg(f, 1920, 1080, 500 * 1024), type:'image/jpeg'}]);
-    const l = shotList(), n = {Id:u.Id, Url:u.Url};
-    i >= l.length ? l.push(n) : l[i] = n;
-    await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
-  }); });
-  document.querySelectorAll('button[data-x]').forEach(b => b.onclick = () => act('Menghapus screenshot', async () => {
-    const l = shotList(); l.splice(+b.dataset.x, 1);
-    await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
-  }));
-  $('ub').onclick = () => act('Mengunggah bundle', async () => {
-    const a = $('fa').files[0], i = $('fi').files[0], mb = f => f.size / 1048576;
-    if (!a) throw new Error('Pilih bundle Android dulu');
-    for (const f of [a, i].filter(Boolean)) {
-      if ((await f.slice(0, 7).text()) !== 'UnityFS') throw new Error(`${f.name} bukan asset bundle Unity`);
-      if (mb(f) > S.maxMB) throw new Error(`${f.name} ${mb(f).toFixed(2)} MB melebihi batas ${S.maxMB} MB`);
-    }
-    const fs = [{name:'and.track', blob:a, type:'application/octet-stream'}];
-    if (i) fs.unshift({name:'ios.track', blob:i, type:'application/octet-stream'});
-    const us = await upload(fs);
-    const p = {Id:id_, Tracks:us.map(u => ({Id:u.Id, Url:u.Url, Type:u.FileName === 'ios.track' ? 'track_ios' : 'track_and'})),
-      SizeAnd:mb(a), LapTiming:$('lap').checked};
-    if (i) p.SizeIos = mb(i);
-    await fn('UpdateDraftFiles', p);
-  });
-  $('cv').onclick = () => act('Membuat versi', async () => {
-    const nv = $('nv').value.trim(), p = parseV(nv);
-    if (!p || p[0] > 255 || p[1] > 255) throw new Error('Format versi harus mayor.minor, tiap bagian 0-255 (contoh 1.2)');
-    if (parseV(it.ver) && cmpV(nv, it.ver) <= 0) throw new Error(`Versi baru harus lebih besar dari ${it.ver}`);
-    await fn('UpdateItemState', {Id:id_, Op:'NewVersion', DraftVersion:nv});
-  });
-  if ($('sb')) $('sb').onclick = () => confirm('Kirim map ini untuk direview tim FR Legends? Setelah dikirim, map terkunci sampai dibatalkan.') &&
-    act('Mengirim', () => fn('UpdateItemState', {Id:id_, Op:'Submit'}));
-  if ($('cs')) $('cs').onclick = () => act('Membatalkan', () => fn('UpdateItemState', {Id:id_, Op:'CancelSubmit'}));
-  $('del').onclick = () => {
-    if (it.pub) return msg('Map yang sudah terbit tidak bisa dihapus dari sini. Hubungi tim FR Legends.', 'err');
-    if (it.state === 1) return msg('Batalkan pengajuan dulu sebelum menghapus.', 'err');
-    if (confirm(`Hapus "${it.title}" permanen?`)) run('Menghapus', async () => {
-      await fn('UpdateItemState', {Id:id_, Op:'Delete'}); await load(); showList();
-    });
-  };
-}
-
-showLogin();
-</script>
-</body>
-</html>
+  <button id="sv" ${dis}>Simpan info</bu
