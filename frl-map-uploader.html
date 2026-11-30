@@ -594,18 +594,20 @@ function rebuildBundle(b, idx, newBytes) {
   iw.i32(nodes.length);
   nodes.forEach((n, i) => { iw.i64(n.offset); iw.i64(i === idx ? newBytes.length : n.size); iw.u32(n.flags); iw.cstr(n.name); });
   const info = iw.out(), cinfo = lz4Compress(info);
-  const flags = (b.flags & ~0xbf) | 2; // kompresi LZ4, info di awal file
+  // Tata letak sama persis dengan bundle asli Unity: kalau aslinya info di akhir file (0x80), tetap di akhir.
+  const atEnd = (b.flags & 0x80) !== 0;
+  const flags = (b.flags & ~0x3f) | 2; // hanya bit kompresi info yang diganti (LZ4); bit lain dipertahankan
   const hw = new W(false);
   hw.cstr('UnityFS'); hw.u32(b.version); hw.cstr(b.ver1); hw.cstr(b.ver2);
   const sizePos = hw.p; hw.i64(0); hw.u32(cinfo.length); hw.u32(info.length); hw.u32(flags);
   if (b.version >= 7) hw.align(16);
-  hw.bytes(cinfo);
-  if (flags & 0x200) hw.align(16);
+  if (!atEnd) { hw.bytes(cinfo); if (flags & 0x200) hw.align(16); }
   const keptEnd = keep === 0 ? 0 : b.blocks[keep - 1].coff + b.blocks[keep - 1].cs;
   const keptBytes = b.buf.subarray(b.dataStart, b.dataStart + keptEnd);
-  const total = hw.p + keptBytes.length + comp.reduce((a, c) => a + c.length, 0);
+  const total = hw.p + keptBytes.length + comp.reduce((a, c) => a + c.length, 0) + (atEnd ? cinfo.length : 0);
   hw.dv.setBigInt64(sizePos, BigInt(total), false);
   hw.bytes(keptBytes); for (const c of comp) hw.bytes(c);
+  if (atEnd) hw.bytes(cinfo);
   return hw.out();
 }
 TA.rebuildBundle = rebuildBundle;
@@ -739,7 +741,7 @@ TA.parseSF = parseSF; TA.readObj = readObj; TA.objBytes = objBytes; TA.classOf =
 // ===== TA core part 3: patch scene (tambah LapManager + gerbang) =====
 (function(TA){
 'use strict';
-const R = TA._R, W = TA._W;
+const R = TA._R, W = TA._W, BLOCK = TA.BLOCK;
 
 function cloneNode(n) { return { ...n, children: n.children.map(cloneNode) }; }
 function makeMBType(base, fields) { // base: tipe MonoBehaviour yang tak punya field (4 anak dasar)
@@ -789,8 +791,8 @@ function patchBundle(buf, cfg) {
   const newObjs = []; // {pathId, typeIdx, bytes}
   const add = (typeIdx, val) => { const pid = nid++; newObjs.push({ pathId: pid, typeIdx, bytes: writeObjBytes(typeOf(typeIdx).root, val, le) }); return pid; };
   const pp = id => ({ m_FileID: 0, m_PathID: id });
-  const script = name => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = ''; for (const k of Object.keys(v.m_PropertiesHash)) v.m_PropertiesHash[k] = 0; v.m_ExecutionOrder = 0; return add(tMS, v); };
-  const sLM = script('LapManager'), sZ = script('LapCheckZone');
+  const script = (name, hh) => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = ''; v.m_AssemblyName = msVal.m_AssemblyName; const ks = Object.keys(v.m_PropertiesHash); ks.forEach((k, i) => { v.m_PropertiesHash[k] = hh[i]; }); v.m_ExecutionOrder = 0; return add(tMS, v); };
+  const sLM = script('LapManager', hash16('LapManagerH')), sZ = script('LapCheckZone', hash16('LapCheckZoneH'));
   const nGate = cfg.gates.length;
   // id berurutan: root GO, root TR, root MB lalu per gerbang GO,TR,MB
   const base = nid, idLMGO = base, idLMTR = base + 1, idLMMB = base + 2;
@@ -848,9 +850,64 @@ function patchBundle(buf, cfg) {
   mw.b.set(hdr.out(), 0);
   const sceneNew = new Uint8Array(total); sceneNew.set(mw.out().subarray(0, dataOffset)); sceneNew.set(dataBytes, dataOffset);
   const out = TA.rebuildBundle(b, idx, sceneNew);
+  verifyPatched(buf, out, rmObj.pathId, newObjs.length);
   return { bytes: out, info: { newObjects: newObjs.length, raceManager: rmObj.pathId, lapManagerId: idLMMB, sceneBytes: sceneNew.length } };
 }
-TA.patchBundle = patchBundle;
+
+// Pemeriksaan hasil sebelum boleh diunduh: aturan ketat LZ4 seperti liblz4 milik Unity, bagian lama bundle identik, objek lama scene tak berubah.
+function lz4Strict(src, dl) {
+  const n = src.length; let s = 0, d = 0;
+  for (;;) {
+    const tok = src[s++]; let lit = tok >> 4;
+    if (lit === 15) { let x; do { x = src[s++]; lit += x; } while (x === 255); }
+    const cpy = d + lit;
+    if (cpy > dl - 12 || s + lit > n - 8) return s + lit === n && cpy === dl;
+    d = cpy; s += lit;
+    const off = src[s] | (src[s + 1] << 8); s += 2;
+    let ml = tok & 15; if (ml === 15) { let x; do { x = src[s++]; ml += x; } while (x === 255); }
+    ml += 4;
+    if (off === 0 || off > d || d + ml > dl - 5) return false;
+    d += ml;
+  }
+}
+function verifyPatched(origBuf, outBuf, rmId, nNew) {
+  const fail = m => { throw new Error('Pemeriksaan hasil gagal: ' + m); };
+  const a = TA.parseBundle(origBuf), c = TA.parseBundle(outBuf);
+  if (c.size !== outBuf.length) fail('ukuran header tidak cocok');
+  if (c.nodes.length !== a.nodes.length) fail('jumlah node berubah');
+  const last = a.nodes.length - 1, keep = Math.floor(a.nodes[last].offset / BLOCK);
+  for (let i = 0; i < last; i++) { const x = a.nodes[i], y = c.nodes[i]; if (x.offset !== y.offset || x.size !== y.size || x.flags !== y.flags || x.name !== y.name) fail('node ' + x.name + ' berubah'); }
+  for (let k = 0; k < keep; k++) {
+    const x = a.blocks[k], y = c.blocks[k]; if (x.us !== y.us || x.cs !== y.cs || x.fl !== y.fl) fail('blok ' + k + ' berubah');
+    const p = a.buf.subarray(a.dataStart + x.coff, a.dataStart + x.coff + x.cs), q = c.buf.subarray(c.dataStart + y.coff, c.dataStart + y.coff + y.cs);
+    for (let j = 0; j < p.length; j++) if (p[j] !== q[j]) fail('isi blok ' + k + ' berubah');
+  }
+  const lastB = c.blocks[c.blocks.length - 1];
+  if (c.totalU !== c.nodes[last].offset + c.nodes[last].size) fail('total data tak cocok dengan node scene');
+  c.blocks.forEach((bl, k) => {
+    if (k < c.blocks.length - 1 && bl.us !== BLOCK) fail('ukuran blok ' + k + ' tak seragam');
+    const raw = c.buf.subarray(c.dataStart + bl.coff, c.dataStart + bl.coff + bl.cs);
+    if ((bl.fl & 0x3f) === 2 && k >= keep && !lz4Strict(raw, bl.us)) fail('blok LZ4 ' + k + ' tidak valid');
+    if ((bl.fl & 0x3f) === 0 && raw.length !== bl.us) fail('blok mentah ' + k + ' salah ukuran');
+  });
+  const endData = c.dataStart + lastB.coff + lastB.cs;
+  if (!(c.flags & 0x80) && endData !== outBuf.length) fail('ada sisa byte di akhir file');
+  const nA = a.nodes[last], nC = c.nodes[last];
+  const sa = TA.parseSF(TA.readRange(a, nA.offset, nA.offset + nA.size)), sc = TA.readRange(c, nC.offset, nC.offset + nC.size), sb = TA.parseSF(sc);
+  if (sb.fileSize !== sc.length) fail('fileSize scene tidak cocok');
+  if (sb.dataOffset % 16) fail('dataOffset scene tidak rata 16');
+  if (sb.objects.length !== sa.objects.length + nNew) fail('jumlah objek scene');
+  sb.objects.forEach(o => { if (o.byteStart + o.byteSize > sc.length - sb.dataOffset) fail('objek ' + o.pathId + ' di luar data'); if (o.byteStart % 8) fail('objek ' + o.pathId + ' tidak rata 8'); });
+  sa.objects.forEach((o, i) => {
+    const q = sb.objects[i]; if (q.pathId !== o.pathId || q.typeIdx !== o.typeIdx || q.byteSize !== o.byteSize) fail('tabel objek ' + o.pathId + ' berubah');
+    if (o.pathId === rmId) return;
+    const x = TA.objBytes(sa, o), y = TA.objBytes(sb, q); for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) fail('objek asli ' + o.pathId + ' berubah');
+  });
+  sb.types.forEach((t, i) => { if (t.classId === 114 && (t.scriptIdx < 0 || t.scriptIdx >= sb.scripts.length)) fail('tipe ' + i + ' tanpa script'); });
+  sb.scripts.forEach(s2 => { if (s2.fileIdx === 0) { const o = sb.byPath.get(s2.id); if (!o || sb.types[o.typeIdx].classId !== 115) fail('script lokal ' + s2.id + ' tidak ada'); } });
+  sb.objects.forEach(o => { const t = sb.types[o.typeIdx]; if (t.classId === 114) { const v = TA.readObj(sb, o.pathId), sp = v.m_Script; if (sp.m_FileID === 0 && sp.m_PathID && !sb.byPath.has(sp.m_PathID)) fail('m_Script objek ' + o.pathId + ' menunjuk ke objek yang tidak ada'); } });
+}
+TA.patchBundle = patchBundle; TA.verifyPatched = verifyPatched;
 })(TA);
 
 // ===== TA core part 4: geometri untuk peta atas =====
