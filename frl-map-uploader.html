@@ -791,7 +791,7 @@ function patchBundle(buf, cfg) {
   const newObjs = []; // {pathId, typeIdx, bytes}
   const add = (typeIdx, val) => { const pid = nid++; newObjs.push({ pathId: pid, typeIdx, bytes: writeObjBytes(typeOf(typeIdx).root, val, le) }); return pid; };
   const pp = id => ({ m_FileID: 0, m_PathID: id });
-  const script = (name, hh) => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = ''; v.m_AssemblyName = msVal.m_AssemblyName; const ks = Object.keys(v.m_PropertiesHash); ks.forEach((k, i) => { v.m_PropertiesHash[k] = hh[i]; }); v.m_ExecutionOrder = 0; return add(tMS, v); };
+  const script = (name, hh) => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = cfg.ns || ''; v.m_AssemblyName = cfg.assembly || 'FRL.Race.LapGate'; const ks = Object.keys(v.m_PropertiesHash); ks.forEach((k, i) => { v.m_PropertiesHash[k] = hh[i]; }); v.m_ExecutionOrder = 0; return add(tMS, v); };
   const sLM = script('LapManager', hash16('LapManagerH')), sZ = script('LapCheckZone', hash16('LapCheckZoneH'));
   const nGate = cfg.gates.length;
   // id berurutan: root GO, root TR, root MB lalu per gerbang GO,TR,MB
@@ -1142,6 +1142,8 @@ function open(opts) {
     <div class="mut">Tinggi gerbang (m)</div><input type="number" id="te_h" value="5" min="3" max="12" step="0.5">
     <div id="te_sel"></div><h2>Daftar gerbang</h2><div id="te_list"></div>
     <div id="te_val" class="mut"></div>
+    <div class="mut">Assembly komponen Time Attack (di game: FRL.Race.LapGate)</div><input type="text" id="te_asm" value="FRL.Race.LapGate" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="mut">Namespace class (kosongkan jika tanpa namespace)</div><input type="text" id="te_ns" value="" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button id="te_apply">Terapkan ke bundle</button><div id="te_out"></div>
   </div></div>`;
   document.body.appendChild(ov);
@@ -1286,6 +1288,8 @@ function open(opts) {
   };
   $('te_same').onchange = e => { S.o.same = e.target.checked; save(); renderAll(); };
   $('te_sec').onchange = e => { S.o.sectors = e.target.checked; save(); renderAll(); };
+  try { $('te_asm').value = localStorage.getItem('frl_te_asm') || 'FRL.Race.LapGate'; $('te_ns').value = localStorage.getItem('frl_te_ns') || ''; } catch {}
+  $('te_asm').onchange = $('te_ns').onchange = () => { try { localStorage.setItem('frl_te_asm', $('te_asm').value.trim()); localStorage.setItem('frl_te_ns', $('te_ns').value.trim()); } catch {} };
   $('te_h').onchange = e => { S.o.height = Math.min(12, Math.max(3, +e.target.value || 5)); e.target.value = S.o.height; save(); };
   window.addEventListener('resize', () => { if (S.rs) { sizeCanvas(); draw(); } });
 
@@ -1294,6 +1298,7 @@ function open(opts) {
     const out = $('te_out'); out.innerHTML = '<div class="mut">Memproses...</div>'; $('te_apply').disabled = true; await tick();
     try {
       const cfg = L.toConfig(S.gates, S.rs, S.sc, S.o), res = {}, lines = [];
+      cfg.assembly = $('te_asm').value.trim() || 'FRL.Race.LapGate'; cfg.ns = $('te_ns').value.trim();
       for (const [key, label, fname] of [['and', 'Android', 'Android.track'], ['ios', 'iOS', 'iOS.track']]) {
         if (!S.files[key]) continue;
         const r = TA.patchBundle(S.files[key], cfg), v = TA.loadScene(new Uint8Array(r.bytes));
