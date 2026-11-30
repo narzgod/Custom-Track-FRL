@@ -808,7 +808,7 @@ function patchBundle(buf, cfg) {
     const ids = gate(i), len = Math.hypot(g.fx, g.fz) || 1;
     check(ids.go); add(goType, goVal(g.name || ('Gate_' + i), [ids.tr, ids.mb]));
     add(trType, trVal({ x: g.x, y: g.y, z: g.z }, quatYaw(g.fx / len, g.fz / len), { x: g.width, y: g.height, z: 1 }, [], idLMTR, ids.go));
-    add(tZ, { ...mbBase(ids.go, sZ), snapToGround: 1, sectorEnd: (i > 0 && g.sectorEnd) ? 1 : 0, defaultVisual: 1 });
+    add(tZ, { ...mbBase(ids.go, sZ), snapToGround: 1, sectorEnd: (i > 0 && g.sectorEnd) ? 1 : 0, defaultVisual: cfg.defaultVisual ? 1 : 0 });
   });
 
   // RaceManager baru
@@ -1142,6 +1142,8 @@ function open(opts) {
     <div class="mut">Tinggi gerbang (m)</div><input type="number" id="te_h" value="5" min="3" max="12" step="0.5">
     <div id="te_sel"></div><h2>Daftar gerbang</h2><div id="te_list"></div>
     <div id="te_val" class="mut"></div>
+    <label class="row"><input type="checkbox" id="te_vis">Tampilan gerbang bawaan game (Default Visual)</label>
+    <div class="mut">Matikan jika game force close. Gerbang tetap menghitung lap, hanya tampilan di lintasan yang hilang.</div>
     <div class="mut">Assembly komponen Time Attack (di game: FRL.Race.LapGate)</div><input type="text" id="te_asm" value="FRL.Race.LapGate" autocapitalize="off" autocorrect="off" spellcheck="false">
     <div class="mut">Namespace class (kosongkan jika tanpa namespace)</div><input type="text" id="te_ns" value="" autocapitalize="off" autocorrect="off" spellcheck="false">
     <button id="te_apply">Terapkan ke bundle</button><div id="te_out"></div>
@@ -1289,6 +1291,8 @@ function open(opts) {
   $('te_same').onchange = e => { S.o.same = e.target.checked; save(); renderAll(); };
   $('te_sec').onchange = e => { S.o.sectors = e.target.checked; save(); renderAll(); };
   try { $('te_asm').value = localStorage.getItem('frl_te_asm') || 'FRL.Race.LapGate'; $('te_ns').value = localStorage.getItem('frl_te_ns') || ''; } catch {}
+  try { $('te_vis').checked = localStorage.getItem('frl_te_vis') === '1'; } catch {}
+  $('te_vis').onchange = () => { try { localStorage.setItem('frl_te_vis', $('te_vis').checked ? '1' : '0'); } catch {} };
   $('te_asm').onchange = $('te_ns').onchange = () => { try { localStorage.setItem('frl_te_asm', $('te_asm').value.trim()); localStorage.setItem('frl_te_ns', $('te_ns').value.trim()); } catch {} };
   $('te_h').onchange = e => { S.o.height = Math.min(12, Math.max(3, +e.target.value || 5)); e.target.value = S.o.height; save(); };
   window.addEventListener('resize', () => { if (S.rs) { sizeCanvas(); draw(); } });
@@ -1298,7 +1302,7 @@ function open(opts) {
     const out = $('te_out'); out.innerHTML = '<div class="mut">Memproses...</div>'; $('te_apply').disabled = true; await tick();
     try {
       const cfg = L.toConfig(S.gates, S.rs, S.sc, S.o), res = {}, lines = [];
-      cfg.assembly = $('te_asm').value.trim() || 'FRL.Race.LapGate'; cfg.ns = $('te_ns').value.trim();
+      cfg.defaultVisual = $('te_vis').checked; cfg.assembly = $('te_asm').value.trim() || 'FRL.Race.LapGate'; cfg.ns = $('te_ns').value.trim();
       for (const [key, label, fname] of [['and', 'Android', 'Android.track'], ['ios', 'iOS', 'iOS.track']]) {
         if (!S.files[key]) continue;
         const r = TA.patchBundle(S.files[key], cfg), v = TA.loadScene(new Uint8Array(r.bytes));
