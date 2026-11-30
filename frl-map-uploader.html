@@ -530,14 +530,13 @@ function parseBundle(buf) {
   const version = r.u32(), ver1 = r.cstr(), ver2 = r.cstr();
   const size = r.i64(), cbi = r.u32(), ubi = r.u32(), flags = r.u32();
   if (version >= 7) r.align(16);
-  if (flags & 0x80) throw new Error('Format bundle tidak didukung (info di akhir file).');
-  const infoComp = r.bytes(cbi);
-  const ct = flags & 0x3;
+  let infoComp, dataStart;
+  if (flags & 0x80) { dataStart = r.p; infoComp = buf.subarray(buf.length - cbi); } // info blok di akhir file
+  else { infoComp = r.bytes(cbi); if (flags & 0x200) r.align(16); dataStart = r.p; }
+  const ct = flags & 0x3, diag = ' (flags 0x' + flags.toString(16) + ', kompresi ' + ct + ')';
   let info;
   if (ct === 0) info = infoComp; else if (ct === 2 || ct === 3) info = lz4Decompress(infoComp, ubi);
-  else throw new Error('Kompresi bundle (LZMA) belum didukung. Build dengan LZ4/ChunkBased.');
-  if (flags & 0x200) r.align(16);
-  const dataStart = r.p;
+  else throw new Error('Bundle berkompresi LZMA, belum didukung' + diag + '. Hanya bundle LZ4 (ChunkBased) yang bisa diedit.');
   const ir = new R(info, false); ir.bytes(16);
   const nb = ir.i32(), blocks = [];
   let off = 0, coff = 0;
@@ -556,7 +555,7 @@ function inflateBlock0(b, k) {
   const t = bl.fl & 0x3f;
   if (t === 0) return raw;
   if (t === 2 || t === 3) return lz4Decompress(raw, bl.us);
-  throw new Error('Tipe kompresi blok ' + t + ' tidak didukung');
+  throw new Error('Tipe kompresi blok ' + t + ' tidak didukung (hanya LZ4/tanpa kompresi)');
 }
 // salin byte [start,end) dari aliran data tak terkompresi
 function readRange(b, start, end) {
@@ -595,7 +594,7 @@ function rebuildBundle(b, idx, newBytes) {
   iw.i32(nodes.length);
   nodes.forEach((n, i) => { iw.i64(n.offset); iw.i64(i === idx ? newBytes.length : n.size); iw.u32(n.flags); iw.cstr(n.name); });
   const info = iw.out(), cinfo = lz4Compress(info);
-  const flags = (b.flags & ~0x3f) | 2;
+  const flags = (b.flags & ~0xbf) | 2; // kompresi LZ4, info di awal file
   const hw = new W(false);
   hw.cstr('UnityFS'); hw.u32(b.version); hw.cstr(b.ver1); hw.cstr(b.ver2);
   const sizePos = hw.p; hw.i64(0); hw.u32(cinfo.length); hw.u32(info.length); hw.u32(flags);
