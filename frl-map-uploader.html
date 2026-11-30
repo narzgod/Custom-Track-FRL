@@ -33,6 +33,13 @@ textarea.code{font:12px/1.35 monospace}
 #msg{position:sticky;top:8px;z-index:5;display:none;padding:10px;border-radius:8px;background:var(--card);border:1px solid var(--bd);word-break:break-word}
 #msg.err{color:var(--err);border-color:var(--err)}
 #msg.ok{color:var(--ok);border-color:var(--ok)}
+
+#taed{position:fixed;inset:0;z-index:100;background:var(--bg);overflow:auto}
+.te-in{max-width:560px;margin:0 auto;padding:12px 12px 80px}
+.te-bar{display:flex;justify-content:space-between;align-items:center;gap:8px}.te-bar button{width:auto}
+.te-row{display:flex;gap:6px;flex-wrap:wrap}.te-row button{width:auto;flex:1;min-width:70px;padding:9px 6px}
+#te_cv{width:100%;height:58vh;touch-action:none;border-radius:8px;background:#0f1115;display:block;margin:8px 0}
+input[type=range]{padding:0}
 </style>
 </head>
 <body>
@@ -341,7 +348,9 @@ function showEdit(id) {
   <button id="ub" ${dis}>Upload bundle</button>
   <h2>Time Attack</h2>
   <div class="mut">Status di server: ${it.lap ? 'aktif' : 'tidak aktif'}. Gerbang dan sektor ada di dalam bundle, jadi tidak bisa diubah setelah build. Panel ini merancang susunannya dan membuat skrip Unity untuk membuatnya.</div>
-  <details><summary>Rancang gerbang dan sektor</summary><div id="taBox"></div></details>
+  <button class="sec" id="te_open" ${dis}>Editor Time Attack untuk file .track</button>
+  <div class="mut" id="te_state">${S.patched && S.patched.id === it.id ? 'Bundle Time Attack siap (' + S.patched.count + ' gerbang). Ketuk "Upload bundle" di atas.' : 'Pasang gerbang dan sektor langsung ke file .track dari HP.'}</div>
+  <details><summary>Rancang untuk skrip Unity (PC)</summary><div id="taBox"></div></details>
   <h2>Versi dan pengajuan</h2>
   <div class="mut">Draft ${esc(it.ver || '-')}, terbit ${esc(it.pub || '-')}</div>
   <input id="nv" value="${esc(nextV(it.ver))}" ${it.state === 1 ? 'disabled' : ''}>
@@ -379,18 +388,23 @@ function showEdit(id) {
     const l = shotList(); l.splice(+b.dataset.x, 1);
     await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
   }));
+  $('te_open').onclick = () => {
+    if (!window.TAEditor) return msg('Editor gagal dimuat. Muat ulang halaman.', 'err');
+    TAEditor.open({ id: id_, limitMB: S.maxMB, onDone: r => { S.patched = { id: id_, ...r }; const el = $('te_state'); if (el) el.textContent = `Bundle Time Attack siap (${r.count} gerbang). Ketuk "Upload bundle" di atas.`; } });
+  };
   $('ub').onclick = () => act('Mengunggah bundle', async () => {
-    const a = $('fa').files[0], i = $('fi').files[0], mb = f => f.size / 1048576;
+    const P = S.patched && S.patched.id === id_ ? S.patched : null;
+    const a = (P && P.and) || $('fa').files[0], i = (P && P.ios) || $('fi').files[0], mb = f => f.size / 1048576;
     if (!a) throw new Error('Pilih bundle Android dulu');
     for (const f of [a, i].filter(Boolean)) {
-      if ((await f.slice(0, 7).text()) !== 'UnityFS') throw new Error(`${f.name} bukan asset bundle Unity`);
-      if (mb(f) > S.maxMB) throw new Error(`${f.name} ${mb(f).toFixed(2)} MB melebihi batas ${S.maxMB} MB`);
+      if ((await f.slice(0, 7).text()) !== 'UnityFS') throw new Error(`${f.name || 'Bundle'} bukan asset bundle Unity`);
+      if (mb(f) > S.maxMB) throw new Error(`${f.name || 'Bundle'} ${mb(f).toFixed(2)} MB melebihi batas ${S.maxMB} MB`);
     }
     const fs = [{name:'and.track', blob:a, type:'application/octet-stream'}];
     if (i) fs.unshift({name:'ios.track', blob:i, type:'application/octet-stream'});
     const us = await upload(fs);
     const p = {Id:id_, Tracks:us.map(u => ({Id:u.Id, Url:u.Url, Type:u.FileName === 'ios.track' ? 'track_ios' : 'track_and'})),
-      SizeAnd:mb(a), LapTiming:$('lap').checked};
+      SizeAnd:mb(a), LapTiming:$('lap').checked || !!P};
     if (i) p.SizeIos = mb(i);
     await fn('UpdateDraftFiles', p);
   });
@@ -413,6 +427,835 @@ function showEdit(id) {
 }
 
 showLogin();
+</script>
+<script>
+const TA_COMMON={"0":"AABB","5":"AnimationClip","19":"AnimationCurve","34":"AnimationState","49":"Array","55":"Base","60":"BitField","69":"bitset","76":"bool","81":"char","86":"ColorRGBA","96":"Component","106":"data","111":"deque","117":"double","124":"dynamic_array","138":"FastPropertyName","155":"first","161":"float","167":"Font","172":"GameObject","183":"Generic Mono","196":"GradientNEW","208":"GUID","213":"GUIStyle","222":"int","226":"list","231":"long long","241":"map","245":"Matrix4x4f","256":"MdFour","263":"MonoBehaviour","277":"MonoScript","288":"m_ByteSize","299":"m_Curve","307":"m_EditorClassIdentifier","331":"m_EditorHideFlags","349":"m_Enabled","359":"m_ExtensionPtr","374":"m_GameObject","387":"m_Index","395":"m_IsArray","405":"m_IsStatic","416":"m_MetaFlag","427":"m_Name","434":"m_ObjectHideFlags","452":"m_PrefabInternal","469":"m_PrefabParentObject","490":"m_Script","499":"m_StaticEditorFlags","519":"m_Type","526":"m_Version","536":"Object","543":"pair","548":"PPtr<Component>","564":"PPtr<GameObject>","581":"PPtr<Material>","596":"PPtr<MonoBehaviour>","616":"PPtr<MonoScript>","633":"PPtr<Object>","646":"PPtr<Prefab>","659":"PPtr<Sprite>","672":"PPtr<TextAsset>","688":"PPtr<Texture>","702":"PPtr<Texture2D>","718":"PPtr<Transform>","734":"Prefab","741":"Quaternionf","753":"Rectf","759":"RectInt","767":"RectOffset","778":"second","785":"set","789":"short","795":"size","800":"SInt16","807":"SInt32","814":"SInt64","821":"SInt8","827":"staticvector","840":"string","847":"TextAsset","857":"TextMesh","866":"Texture","874":"Texture2D","884":"Transform","894":"TypelessData","907":"UInt16","914":"UInt32","921":"UInt64","928":"UInt8","934":"unsigned int","947":"unsigned long long","966":"unsigned short","981":"vector","988":"Vector2f","997":"Vector3f","1006":"Vector4f","1015":"m_ScriptingClassIdentifier","1042":"Gradient","1051":"Type*","1057":"int2_storage","1070":"int3_storage","1083":"BoundsInt","1093":"m_CorrespondingSourceObject","1121":"m_PrefabInstance","1138":"m_PrefabAsset","1152":"FileSize","1161":"Hash128","1169":"RenderingLayerMask","1188":"fixed_array","1200":"EntityId","1209":"LoadableObjectId","1226":"LoadableSceneId"};
+
+// ===== TA core part 1: byte helpers, LZ4, UnityFS =====
+const TA = {};
+(function(TA){
+'use strict';
+const td = new TextDecoder(), te = new TextEncoder();
+
+class R {
+  constructor(u8, le) { this.u = u8; this.dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength); this.p = 0; this.le = !!le; }
+  u8() { return this.u[this.p++]; }
+  i8() { return this.dv.getInt8(this.p++); }
+  i16() { const v = this.dv.getInt16(this.p, this.le); this.p += 2; return v; }
+  u16() { const v = this.dv.getUint16(this.p, this.le); this.p += 2; return v; }
+  i32() { const v = this.dv.getInt32(this.p, this.le); this.p += 4; return v; }
+  u32() { const v = this.dv.getUint32(this.p, this.le); this.p += 4; return v; }
+  i64() { const v = this.dv.getBigInt64(this.p, this.le); this.p += 8; return Number(v); }
+  u64() { const v = this.dv.getBigUint64(this.p, this.le); this.p += 8; return Number(v); }
+  f32() { const v = this.dv.getFloat32(this.p, this.le); this.p += 4; return v; }
+  f64() { const v = this.dv.getFloat64(this.p, this.le); this.p += 8; return v; }
+  bytes(n) { const r = this.u.subarray(this.p, this.p + n); this.p += n; return r; }
+  cstr() { const s = this.p; while (this.u[this.p] !== 0) this.p++; const r = td.decode(this.u.subarray(s, this.p)); this.p++; return r; }
+  align(n) { n = n || 4; this.p = (this.p + n - 1) & ~(n - 1); }
+}
+class W {
+  constructor(le) { this.b = new Uint8Array(1024); this.dv = new DataView(this.b.buffer); this.p = 0; this.le = !!le; }
+  need(n) { if (this.p + n > this.b.length) { let l = this.b.length * 2; while (l < this.p + n) l *= 2; const nb = new Uint8Array(l); nb.set(this.b); this.b = nb; this.dv = new DataView(nb.buffer); } }
+  u8(v) { this.need(1); this.b[this.p++] = v; }
+  i8(v) { this.need(1); this.dv.setInt8(this.p++, v); }
+  u64(v) { this.need(8); this.dv.setBigUint64(this.p, BigInt(v), this.le); this.p += 8; }
+  i16(v) { this.need(2); this.dv.setInt16(this.p, v, this.le); this.p += 2; }
+  u16(v) { this.need(2); this.dv.setUint16(this.p, v, this.le); this.p += 2; }
+  i32(v) { this.need(4); this.dv.setInt32(this.p, v, this.le); this.p += 4; }
+  u32(v) { this.need(4); this.dv.setUint32(this.p, v, this.le); this.p += 4; }
+  i64(v) { this.need(8); this.dv.setBigInt64(this.p, BigInt(v), this.le); this.p += 8; }
+  f32(v) { this.need(4); this.dv.setFloat32(this.p, v, this.le); this.p += 4; }
+  f64(v) { this.need(8); this.dv.setFloat64(this.p, v, this.le); this.p += 8; }
+  bytes(a) { this.need(a.length); this.b.set(a, this.p); this.p += a.length; }
+  cstr(s) { this.bytes(te.encode(s)); this.u8(0); }
+  align(n) { n = n || 4; const t = (this.p + n - 1) & ~(n - 1); this.need(t - this.p); while (this.p < t) this.b[this.p++] = 0; }
+  out() { return this.b.slice(0, this.p); }
+}
+
+// ---------- LZ4 block ----------
+function lz4Decompress(src, dstLen) {
+  const dst = new Uint8Array(dstLen); let s = 0, d = 0; const n = src.length;
+  while (s < n) {
+    const tok = src[s++]; let lit = tok >> 4;
+    if (lit === 15) { let b; do { b = src[s++]; lit += b; } while (b === 255); }
+    if (d + lit > dstLen) throw new Error('LZ4: literal overflow');
+    for (let i = 0; i < lit; i++) dst[d++] = src[s++];
+    if (s >= n) break;
+    const off = src[s] | (src[s + 1] << 8); s += 2;
+    let ml = tok & 15;
+    if (ml === 15) { let b; do { b = src[s++]; ml += b; } while (b === 255); }
+    ml += 4;
+    if (off === 0 || off > d || d + ml > dstLen) throw new Error('LZ4: bad match');
+    let m = d - off; for (let i = 0; i < ml; i++) dst[d++] = dst[m++];
+  }
+  if (d !== dstLen) throw new Error('LZ4: size mismatch ' + d + ' != ' + dstLen);
+  return dst;
+}
+function lz4Compress(src) {
+  const n = src.length, out = new W(true);
+  const HB = 16, ht = new Int32Array(1 << HB).fill(-1);
+  const hash = i => (Math.imul((src[i] | (src[i + 1] << 8) | (src[i + 2] << 16) | (src[i + 3] << 24)), -1640531535) >>> (32 - HB));
+  let anchor = 0, i = 0;
+  const writeLen = v => { while (v >= 255) { out.u8(255); v -= 255; } out.u8(v); };
+  const emit = (litEnd, matchLen, off) => {
+    const ll = litEnd - anchor; const ml = matchLen >= 0 ? matchLen - 4 : 0;
+    out.u8(((ll >= 15 ? 15 : ll) << 4) | (matchLen >= 0 ? (ml >= 15 ? 15 : ml) : 0));
+    if (ll >= 15) writeLen(ll - 15);
+    out.bytes(src.subarray(anchor, litEnd));
+    if (matchLen >= 0) { out.u8(off & 255); out.u8(off >> 8); if (ml >= 15) writeLen(ml - 15); }
+  };
+  if (n >= 13) {
+    const mfLimit = n - 12, mLimit = n - 5;
+    while (i < mfLimit) {
+      const h = hash(i), ref = ht[h]; ht[h] = i;
+      if (ref >= 0 && i - ref <= 65535 && src[ref] === src[i] && src[ref + 1] === src[i + 1] && src[ref + 2] === src[i + 2] && src[ref + 3] === src[i + 3]) {
+        let ml = 4; while (i + ml < mLimit && src[ref + ml] === src[i + ml]) ml++;
+        emit(i, ml, i - ref);
+        i += ml; anchor = i;
+        if (i - 2 >= 0 && i - 2 < mfLimit) ht[hash(i - 2)] = i - 2;
+      } else i++;
+    }
+  }
+  emit(n, -1, 0);
+  return out.out();
+}
+TA.lz4Decompress = lz4Decompress; TA.lz4Compress = lz4Compress;
+
+// ---------- UnityFS ----------
+const BLOCK = 131072;
+function parseBundle(buf) {
+  const r = new R(buf, false);
+  const sig = r.cstr();
+  if (sig !== 'UnityFS') throw new Error('Bukan file AssetBundle Unity (UnityFS).');
+  const version = r.u32(), ver1 = r.cstr(), ver2 = r.cstr();
+  const size = r.i64(), cbi = r.u32(), ubi = r.u32(), flags = r.u32();
+  if (version >= 7) r.align(16);
+  if (flags & 0x80) throw new Error('Format bundle tidak didukung (info di akhir file).');
+  const infoComp = r.bytes(cbi);
+  const ct = flags & 0x3;
+  let info;
+  if (ct === 0) info = infoComp; else if (ct === 2 || ct === 3) info = lz4Decompress(infoComp, ubi);
+  else throw new Error('Kompresi bundle (LZMA) belum didukung. Build dengan LZ4/ChunkBased.');
+  if (flags & 0x200) r.align(16);
+  const dataStart = r.p;
+  const ir = new R(info, false); ir.bytes(16);
+  const nb = ir.i32(), blocks = [];
+  let off = 0, coff = 0;
+  for (let i = 0; i < nb; i++) { const us = ir.u32(), cs = ir.u32(), fl = ir.u16(); blocks.push({ us, cs, fl, uoff: off, coff }); off += us; coff += cs; }
+  const nn = ir.i32(), nodes = [];
+  for (let i = 0; i < nn; i++) { const o = ir.i64(), s = ir.i64(), f = ir.u32(), name = ir.cstr(); nodes.push({ offset: o, size: s, flags: f, name }); }
+  return { buf, version, ver1, ver2, size, flags, blocks, nodes, dataStart, totalU: off };
+}
+function inflateBlock(b, k) {
+  b.cache = b.cache || new Map();
+  if (b.cache.has(k)) return b.cache.get(k);
+  const d = inflateBlock0(b, k); b.cache.set(k, d); return d;
+}
+function inflateBlock0(b, k) {
+  const bl = b.blocks[k], raw = b.buf.subarray(b.dataStart + bl.coff, b.dataStart + bl.coff + bl.cs);
+  const t = bl.fl & 0x3f;
+  if (t === 0) return raw;
+  if (t === 2 || t === 3) return lz4Decompress(raw, bl.us);
+  throw new Error('Tipe kompresi blok ' + t + ' tidak didukung');
+}
+// salin byte [start,end) dari aliran data tak terkompresi
+function readRange(b, start, end) {
+  const out = new Uint8Array(end - start); let p = 0;
+  for (let k = 0; k < b.blocks.length && p < out.length; k++) {
+    const bl = b.blocks[k], bs = bl.uoff, be = bs + bl.us;
+    if (be <= start || bs >= end) continue;
+    const data = inflateBlock(b, k), from = Math.max(start, bs) - bs, to = Math.min(end, be) - bs;
+    out.set(data.subarray(from, to), p); p += to - from;
+  }
+  return out;
+}
+TA.parseBundle = parseBundle; TA.readRange = readRange; TA.BLOCK = BLOCK;
+
+// Tulis ulang bundle: node `idx` diganti isinya; node lain dipertahankan, blok yang tak berubah disalin apa adanya.
+// Hanya mendukung node yang berada PALING AKHIR di aliran data (scene).
+function rebuildBundle(b, idx, newBytes) {
+  const nodes = b.nodes;
+  if (idx !== nodes.length - 1) throw new Error('Node scene bukan node terakhir');
+  const node = nodes[idx], start = node.offset;
+  const keep = Math.floor(start / BLOCK); // blok 0..keep-1 sepenuhnya milik node sebelumnya
+  for (let k = 0; k < keep; k++) if (b.blocks[k].us !== BLOCK) throw new Error('Ukuran blok tak seragam');
+  const tailStart = keep * BLOCK;
+  const tailOld = readRange(b, tailStart, start);
+  const tail = new Uint8Array(tailOld.length + newBytes.length); tail.set(tailOld); tail.set(newBytes, tailOld.length);
+  const newBlocks = [], comp = [];
+  for (let o = 0; o < tail.length; o += BLOCK) {
+    const chunk = tail.subarray(o, Math.min(o + BLOCK, tail.length)), c = lz4Compress(chunk);
+    if (c.length < chunk.length) { newBlocks.push({ us: chunk.length, cs: c.length, fl: 2 }); comp.push(c); }
+    else { newBlocks.push({ us: chunk.length, cs: chunk.length, fl: 0 }); comp.push(chunk); }
+  }
+  const iw = new W(false); iw.bytes(new Uint8Array(16));
+  iw.i32(keep + newBlocks.length);
+  for (let k = 0; k < keep; k++) { const bl = b.blocks[k]; iw.u32(bl.us); iw.u32(bl.cs); iw.i16(bl.fl); }
+  for (const nb of newBlocks) { iw.u32(nb.us); iw.u32(nb.cs); iw.i16(nb.fl); }
+  iw.i32(nodes.length);
+  nodes.forEach((n, i) => { iw.i64(n.offset); iw.i64(i === idx ? newBytes.length : n.size); iw.u32(n.flags); iw.cstr(n.name); });
+  const info = iw.out(), cinfo = lz4Compress(info);
+  const flags = (b.flags & ~0x3f) | 2;
+  const hw = new W(false);
+  hw.cstr('UnityFS'); hw.u32(b.version); hw.cstr(b.ver1); hw.cstr(b.ver2);
+  const sizePos = hw.p; hw.i64(0); hw.u32(cinfo.length); hw.u32(info.length); hw.u32(flags);
+  if (b.version >= 7) hw.align(16);
+  hw.bytes(cinfo);
+  if (flags & 0x200) hw.align(16);
+  const keptEnd = keep === 0 ? 0 : b.blocks[keep - 1].coff + b.blocks[keep - 1].cs;
+  const keptBytes = b.buf.subarray(b.dataStart, b.dataStart + keptEnd);
+  const total = hw.p + keptBytes.length + comp.reduce((a, c) => a + c.length, 0);
+  hw.dv.setBigInt64(sizePos, BigInt(total), false);
+  hw.bytes(keptBytes); for (const c of comp) hw.bytes(c);
+  return hw.out();
+}
+TA.rebuildBundle = rebuildBundle;
+TA._R = R; TA._W = W; TA._td = td; TA._te = te;
+})(TA);
+
+// ===== TA core part 2: TypeTree + SerializedFile =====
+(function(TA){
+'use strict';
+const R = TA._R, W = TA._W;
+const COMMON = (typeof TA_COMMON !== 'undefined') ? TA_COMMON : {};
+
+function parseBlob(r) { // endian little, version 22
+  const count = r.i32(), sbSize = r.i32();
+  const raw = r.bytes(count * 32), sb = r.bytes(sbSize);
+  const rd = new R(raw, true), sr = new R(sb, true);
+  const str = off => { if ((off & 0x80000000) === 0) { sr.p = off; return sr.cstr(); } return COMMON[String(off & 0x7fffffff)] || String(off & 0x7fffffff); };
+  const flat = [];
+  for (let i = 0; i < count; i++) {
+    const version = rd.i16(), level = rd.u8(), typeFlags = rd.u8(), to = rd.u32(), no = rd.u32(), byteSize = rd.i32(), index = rd.i32(), meta = rd.i32(), rh = rd.u64();
+    flat.push({ version, level, typeFlags, type: str(to), name: str(no), byteSize, index, meta, refHash: rh, children: [] });
+  }
+  const stack = [];
+  let root = null;
+  for (const n of flat) {
+    while (stack.length && stack[stack.length - 1].level >= n.level) stack.pop();
+    if (stack.length) stack[stack.length - 1].children.push(n); else root = n;
+    stack.push(n);
+  }
+  return root;
+}
+function dumpBlob(root) {
+  const flat = []; (function walk(n) { flat.push(n); n.children.forEach(walk); })(root);
+  const sw = new W(true), offs = {};
+  const so = s => { if (offs[s] === undefined) { offs[s] = sw.p; sw.cstr(s); } return offs[s]; };
+  const nw = new W(true);
+  flat.forEach((n, i) => {
+    nw.i16(n.version); nw.u8(n.level); nw.u8(n.typeFlags); nw.u32(so(n.type)); nw.u32(so(n.name));
+    nw.i32(n.byteSize); nw.i32(i); nw.i32(n.meta); nw.dv.setBigUint64((nw.need(8), nw.p), BigInt(n.refHash || 0), true); nw.p += 8;
+  });
+  const out = new W(true); out.i32(flat.length); out.i32(sw.p); out.bytes(nw.out()); out.bytes(sw.out());
+  return out.out();
+}
+TA.dumpBlob = dumpBlob; TA._parseBlob = parseBlob;
+
+// ---------- nilai berdasar typetree ----------
+const aligned = n => (n.meta & 0x4000) !== 0;
+const PRIM = { SInt8: 'i8', UInt8: 'u8', char: 'u8', short: 'i16', SInt16: 'i16', 'unsigned short': 'u16', UInt16: 'u16', int: 'i32', SInt32: 'i32', 'unsigned int': 'u32', UInt32: 'u32', 'long long': 'i64', SInt64: 'i64', 'unsigned long long': 'u64', UInt64: 'u64', FileSize: 'u64', float: 'f32', double: 'f64', bool: 'bool' };
+function readVal(n, r) {
+  let al = aligned(n), v;
+  const p = PRIM[n.type];
+  if (p) v = p === 'bool' ? r.u8() !== 0 : r[p]();
+  else if (n.type === 'string') { const l = r.i32(); v = TA._td.decode(r.bytes(l)); al = true; }
+  else if (n.type === 'TypelessData') { const l = r.i32(); v = r.bytes(l).slice(); }
+  else if (n.type === 'pair') v = [readVal(n.children[0], r), readVal(n.children[1], r)];
+  else if (n.children.length && n.children[0].type === 'Array') {
+    if (aligned(n.children[0])) al = true;
+    const l = r.i32(), sub = n.children[0].children[1];
+    if (sub.type === 'UInt8' || sub.type === 'SInt8' || sub.type === 'char') v = r.bytes(l).slice();
+    else { v = new Array(l); for (let i = 0; i < l; i++) v[i] = readVal(sub, r); }
+  } else { v = {}; for (const c of n.children) v[c.name] = readVal(c, r); }
+  if (al) r.align(4);
+  return v;
+}
+function writeVal(n, v, w) {
+  let al = aligned(n);
+  const p = PRIM[n.type];
+  if (p) { if (p === 'bool') w.u8(v ? 1 : 0); else w[p](v); }
+  else if (n.type === 'string') { const b = TA._te.encode(v); w.i32(b.length); w.bytes(b); al = true; }
+  else if (n.type === 'TypelessData') { w.i32(v.length); w.bytes(v); }
+  else if (n.type === 'pair') { writeVal(n.children[0], v[0], w); writeVal(n.children[1], v[1], w); }
+  else if (n.children.length && n.children[0].type === 'Array') {
+    if (aligned(n.children[0])) al = true;
+    const sub = n.children[0].children[1];
+    w.i32(v.length);
+    if (v instanceof Uint8Array) w.bytes(v); else for (const e of v) writeVal(sub, e, w);
+  } else for (const c of n.children) writeVal(c, v[c.name], w);
+  if (al) w.align(4);
+}
+TA.readVal = readVal; TA.writeVal = writeVal;
+
+// ---------- SerializedFile ----------
+function parseSF(u8) {
+  const r = new R(u8, false), sf = { u8 };
+  r.u32(); r.u32(); sf.version = r.u32(); r.u32();
+  const endian = r.u8(); sf.reserved = r.bytes(3).slice();
+  if (sf.version < 22) throw new Error('Versi SerializedFile ' + sf.version + ' tidak didukung');
+  sf.metaSize = r.u32(); sf.fileSize = r.i64(); sf.dataOffset = r.i64(); sf.unknown = r.i64();
+  r.le = endian === 0;
+  sf.endian = endian;
+  sf.metaStart = r.p;
+  sf.unityVersion = r.cstr(); sf.platform = r.i32(); sf.enableTT = r.u8() !== 0;
+  if (!sf.enableTT) throw new Error('Bundle tanpa TypeTree tidak didukung');
+  sf.typesStart = r.p;
+  const tc = r.i32(); sf.types = [];
+  for (let i = 0; i < tc; i++) {
+    const t = { start: r.p };
+    t.classId = r.i32(); t.stripped = r.u8(); t.scriptIdx = r.i16();
+    if (t.classId === 114) t.scriptId = r.bytes(16).slice();
+    t.oldHash = r.bytes(16).slice();
+    const sz = r.i32(); // v>=23 only; for v22 blob follows directly
+    r.p -= 4;
+    t.root = parseBlob(r);
+    const dc = r.i32(); t.deps = []; for (let k = 0; k < dc; k++) t.deps.push(r.i32());
+    t.end = r.p; sf.types.push(t);
+  }
+  sf.typesEnd = r.p;
+  const oc = r.i32(); sf.objects = [];
+  sf.objTableStart = r.p - 4;
+  for (let i = 0; i < oc; i++) { r.align(4); const pathId = r.i64(), byteStart = r.i64(), byteSize = r.u32(), typeIdx = r.i32(); sf.objects.push({ pathId, byteStart, byteSize, typeIdx }); }
+  sf.objTableEnd = r.p;
+  const sc = r.i32(); sf.scripts = [];
+  sf.scriptsStart = r.p - 4;
+  for (let i = 0; i < sc; i++) { const fi = r.i32(); r.align(4); const id = r.i64(); sf.scripts.push({ fileIdx: fi, id }); }
+  sf.scriptsEnd = r.p;
+  sf.restStart = r.p; // externals, refTypes, userInfo: disalin apa adanya
+  sf.restEnd = sf.metaStart + sf.metaSize;
+  sf.byPath = new Map(sf.objects.map(o => [o.pathId, o]));
+  return sf;
+}
+function objBytes(sf, o) { const s = sf.dataOffset + o.byteStart; return sf.u8.subarray(s, s + o.byteSize); }
+function readObj(sf, pathId) {
+  const o = sf.byPath.get(pathId); if (!o) return null;
+  const t = sf.types[o.typeIdx], r = new R(objBytes(sf, o), sf.endian === 0);
+  return readVal(t.root, r);
+}
+function classOf(sf, pathId) { const o = sf.byPath.get(pathId); return o ? sf.types[o.typeIdx].classId : -1; }
+TA.parseSF = parseSF; TA.readObj = readObj; TA.objBytes = objBytes; TA.classOf = classOf;
+})(TA);
+
+// ===== TA core part 3: patch scene (tambah LapManager + gerbang) =====
+(function(TA){
+'use strict';
+const R = TA._R, W = TA._W;
+
+function cloneNode(n) { return { ...n, children: n.children.map(cloneNode) }; }
+function makeMBType(base, fields) { // base: tipe MonoBehaviour yang tak punya field (4 anak dasar)
+  const root = cloneNode(base.root);
+  root.children = root.children.slice(0, 4);
+  for (const f of fields) root.children.push({ version: 1, level: 1, typeFlags: 0, type: 'UInt8', name: f, byteSize: 1, index: 0, meta: 0x4100, refHash: 0, children: [] });
+  return root;
+}
+function hash16(seed) { const o = new Uint8Array(16); let h = 2166136261 >>> 0; for (let i = 0; i < 16; i++) { for (const ch of seed + i) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } o[i] = h & 255; } return o; }
+function quatYaw(fx, fz) { const th = Math.atan2(fx, fz); return { x: 0, y: Math.sin(th / 2), z: 0, w: Math.cos(th / 2) }; }
+function writeObjBytes(root, val, le) { const w = new W(le); TA.writeVal(root, val, w); return w.out(); }
+
+// cfg: { sameStartFinish, enableSectors, gates:[{x,y,z,fx,fz,width,height,sectorEnd}] }
+function patchBundle(buf, cfg) {
+  const b = TA.parseBundle(buf), idx = b.nodes.length - 1, node = b.nodes[idx];
+  const scene = TA.readRange(b, node.offset, node.offset + node.size);
+  const sf = TA.parseSF(scene), le = sf.endian === 0;
+  if (cfg.gates.length < 2) throw new Error('Minimal 2 gerbang');
+  // cari RaceManager
+  const rms = sf.objects.filter(o => { const t = sf.types[o.typeIdx]; return t.classId === 114 && t.root.children.some(c => c.name === 'lapManager'); });
+  if (rms.length !== 1) throw new Error('RaceManager tidak ditemukan (atau lebih dari satu) di bundle ini.');
+  const rmObj = rms[0], rmType = sf.types[rmObj.typeIdx], rmVal = TA.readObj(sf, rmObj.pathId);
+  if (rmVal.lapManager.m_PathID !== 0) throw new Error('Map ini sudah punya Time Attack (LapManager). Penggantian belum didukung.');
+  // template tipe
+  const goType = sf.types.findIndex(t => t.classId === 1), trType = sf.types.findIndex(t => t.classId === 4);
+  const baseMB = sf.types.find(t => t.classId === 114 && t.root.children.length === 4);
+  if (goType < 0 || trType < 0 || !baseMB) throw new Error('Template tipe tidak lengkap');
+  // MonoScript type dari sharedAssets
+  const h = TA.readRange(b, 0, 64), ms = new DataView(h.buffer, h.byteOffset).getUint32(20, false);
+  const sa = TA.parseSF(TA.readRange(b, 0, 48 + ms + 16));
+  const msT = sa.types.find(t => t.classId === 115); if (!msT) throw new Error('Tipe MonoScript tidak ditemukan');
+  const msObj = sa.objects.find(o => sa.types[o.typeIdx].classId === 115);
+  const msVal = TA.readVal(msT.root, new R(TA.readRange(b, sa.dataOffset + msObj.byteStart, sa.dataOffset + msObj.byteStart + msObj.byteSize), true));
+
+  // tipe baru
+  const newTypes = [];
+  const addType = t => { sf.types.length + newTypes.length; newTypes.push(t); return sf.types.length + newTypes.length - 1; };
+  const tMS = sf.types.findIndex(t => t.classId === 115) >= 0 ? sf.types.findIndex(t => t.classId === 115)
+    : addType({ classId: 115, stripped: 0, scriptIdx: -1, oldHash: msT.oldHash, root: msT.root, deps: [] });
+  const sIdxLM = sf.scripts.length, sIdxZ = sf.scripts.length + 1;
+  const tLM = addType({ classId: 114, stripped: 0, scriptIdx: sIdxLM, scriptId: hash16('LapManager'), oldHash: hash16('LapManagerH'), root: makeMBType(baseMB, ['sameStartFinish', 'enableSectors']), deps: [] });
+  const tZ = addType({ classId: 114, stripped: 0, scriptIdx: sIdxZ, scriptId: hash16('LapCheckZone'), oldHash: hash16('LapCheckZoneH'), root: makeMBType(baseMB, ['snapToGround', 'sectorEnd', 'defaultVisual']), deps: [] });
+  const typeOf = i => i < sf.types.length ? sf.types[i] : newTypes[i - sf.types.length];
+
+  // objek baru
+  let nid = Math.max(...sf.objects.map(o => o.pathId)) + 1;
+  const newObjs = []; // {pathId, typeIdx, bytes}
+  const add = (typeIdx, val) => { const pid = nid++; newObjs.push({ pathId: pid, typeIdx, bytes: writeObjBytes(typeOf(typeIdx).root, val, le) }); return pid; };
+  const pp = id => ({ m_FileID: 0, m_PathID: id });
+  const script = name => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = ''; for (const k of Object.keys(v.m_PropertiesHash)) v.m_PropertiesHash[k] = 0; v.m_ExecutionOrder = 0; return add(tMS, v); };
+  const sLM = script('LapManager'), sZ = script('LapCheckZone');
+  const nGate = cfg.gates.length;
+  // id berurutan: root GO, root TR, root MB lalu per gerbang GO,TR,MB
+  const base = nid, idLMGO = base, idLMTR = base + 1, idLMMB = base + 2;
+  const gate = i => ({ go: base + 3 + i * 3, tr: base + 4 + i * 3, mb: base + 5 + i * 3 });
+  const goVal = (name, comps) => ({ m_Component: comps.map(c => ({ component: pp(c) })), m_Layer: 0, m_Name: name, m_Tag: 0, m_IsActive: true });
+  const trVal = (pos, rot, sc, kids, father, goId) => ({ m_GameObject: pp(goId), m_LocalRotation: rot, m_LocalPosition: pos, m_LocalScale: sc, m_Children: kids.map(pp), m_Father: pp(father) });
+  const mbBase = (goId, scriptId) => ({ m_GameObject: pp(goId), m_Enabled: 1, m_Script: pp(scriptId), m_Name: '' });
+  const check = (id) => { if (nid !== id) throw new Error('urutan id tidak cocok'); };
+  check(idLMGO); add(goType, goVal('LapManager', [idLMTR, idLMMB]));
+  add(trType, trVal({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, { x: 1, y: 1, z: 1 }, cfg.gates.map((_, i) => gate(i).tr), 0, idLMGO));
+  add(tLM, { ...mbBase(idLMGO, sLM), sameStartFinish: cfg.sameStartFinish ? 1 : 0, enableSectors: cfg.enableSectors ? 1 : 0 });
+  cfg.gates.forEach((g, i) => {
+    const ids = gate(i), len = Math.hypot(g.fx, g.fz) || 1;
+    check(ids.go); add(goType, goVal(g.name || ('Gate_' + i), [ids.tr, ids.mb]));
+    add(trType, trVal({ x: g.x, y: g.y, z: g.z }, quatYaw(g.fx / len, g.fz / len), { x: g.width, y: g.height, z: 1 }, [], idLMTR, ids.go));
+    add(tZ, { ...mbBase(ids.go, sZ), snapToGround: 1, sectorEnd: (i > 0 && g.sectorEnd) ? 1 : 0, defaultVisual: 1 });
+  });
+
+  // RaceManager baru
+  rmVal.lapManager = pp(idLMMB);
+  const rmBytes = writeObjBytes(rmType.root, rmVal, le);
+  if (rmBytes.length !== rmObj.byteSize) throw new Error('Ukuran RaceManager berubah, dibatalkan');
+
+  // data region
+  const oldData = sf.u8.subarray(sf.dataOffset);
+  const dw = new W(le); dw.bytes(oldData);
+  const rmStart = rmObj.byteStart; dw.b.set(rmBytes, rmStart);
+  const newEntries = [];
+  for (const o of newObjs) { dw.align(8); newEntries.push({ pathId: o.pathId, byteStart: dw.p, byteSize: o.bytes.length, typeIdx: o.typeIdx }); dw.bytes(o.bytes); }
+  dw.align(8);
+  const dataBytes = dw.out();
+
+  // metadata
+  const mw = new W(le); mw.bytes(new Uint8Array(48)); // header placeholder
+  mw.bytes(sf.u8.subarray(sf.metaStart, sf.typesStart));
+  mw.i32(sf.types.length + newTypes.length);
+  mw.bytes(sf.u8.subarray(sf.typesStart + 4, sf.typesEnd));
+  for (const t of newTypes) {
+    mw.i32(t.classId); mw.u8(t.stripped); mw.i16(t.scriptIdx);
+    if (t.classId === 114) mw.bytes(t.scriptId);
+    mw.bytes(t.oldHash); mw.bytes(TA.dumpBlob(t.root)); mw.i32(0);
+  }
+  mw.i32(sf.objects.length + newEntries.length);
+  for (const o of sf.objects.concat(newEntries)) { mw.align(4); mw.i64(o.pathId); mw.i64(o.byteStart); mw.u32(o.byteSize); mw.i32(o.typeIdx); }
+  mw.i32(sf.scripts.length + 2);
+  for (const s of sf.scripts.concat([{ fileIdx: 0, id: sLM }, { fileIdx: 0, id: sZ }])) { mw.i32(s.fileIdx); mw.align(4); mw.i64(s.id); }
+  mw.bytes(sf.u8.subarray(sf.restStart, sf.restEnd));
+  const metaLen = mw.p - 48;
+  const dataOffset = (48 + metaLen + 15) & ~15;
+  mw.align(16);
+  const total = dataOffset + dataBytes.length;
+  // header
+  const hdr = new W(false); hdr.u32(0); hdr.u32(0); hdr.u32(sf.version); hdr.u32(0); hdr.u8(sf.endian); hdr.bytes(sf.reserved);
+  hdr.u32(metaLen); hdr.i64(total); hdr.i64(dataOffset); hdr.i64(sf.unknown);
+  mw.b.set(hdr.out(), 0);
+  const sceneNew = new Uint8Array(total); sceneNew.set(mw.out().subarray(0, dataOffset)); sceneNew.set(dataBytes, dataOffset);
+  const out = TA.rebuildBundle(b, idx, sceneNew);
+  return { bytes: out, info: { newObjects: newObjs.length, raceManager: rmObj.pathId, lapManagerId: idLMMB, sceneBytes: sceneNew.length } };
+}
+TA.patchBundle = patchBundle;
+})(TA);
+
+// ===== TA core part 4: geometri untuk peta atas =====
+(function(TA){
+'use strict';
+const R = TA._R;
+const GROUND_LAYER = 8;
+
+function qrot(q, v) { // rotasi vektor v oleh quaternion q
+  const x = q.x, y = q.y, z = q.z, w = q.w;
+  const tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+function qmul(a, b) { return { x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z }; }
+
+function loadScene(buf) {
+  const b = TA.parseBundle(buf), idx = b.nodes.length - 1, node = b.nodes[idx];
+  const sf = TA.parseSF(TA.readRange(b, node.offset, node.offset + node.size));
+  const sc = { b, sf, tr: new Map(), go: new Map() };
+  for (const o of sf.objects) {
+    const c = sf.types[o.typeIdx].classId;
+    if (c === 4) sc.tr.set(o.pathId, TA.readObj(sf, o.pathId));
+    else if (c === 1) sc.go.set(o.pathId, TA.readObj(sf, o.pathId));
+  }
+  sc.world = new Map();
+  sc.worldOf = id => { // {pos, rot, scl}
+    if (sc.world.has(id)) return sc.world.get(id);
+    const t = sc.tr.get(id); let res;
+    if (!t) res = { pos: [0, 0, 0], rot: { x: 0, y: 0, z: 0, w: 1 }, scl: [1, 1, 1] };
+    else if (!t.m_Father.m_PathID) res = { pos: [t.m_LocalPosition.x, t.m_LocalPosition.y, t.m_LocalPosition.z], rot: t.m_LocalRotation, scl: [t.m_LocalScale.x, t.m_LocalScale.y, t.m_LocalScale.z] };
+    else {
+      const p = sc.worldOf(t.m_Father.m_PathID), lp = [t.m_LocalPosition.x * p.scl[0], t.m_LocalPosition.y * p.scl[1], t.m_LocalPosition.z * p.scl[2]], r = qrot(p.rot, lp);
+      res = { pos: [p.pos[0] + r[0], p.pos[1] + r[1], p.pos[2] + r[2]], rot: qmul(p.rot, t.m_LocalRotation), scl: [p.scl[0] * t.m_LocalScale.x, p.scl[1] * t.m_LocalScale.y, p.scl[2] * t.m_LocalScale.z] };
+    }
+    sc.world.set(id, res); return res;
+  };
+  // RaceManager
+  for (const o of sf.objects) {
+    const t = sf.types[o.typeIdx];
+    if (t.classId === 114 && t.root.children.some(c => c.name === 'lapManager')) { sc.raceManager = TA.readObj(sf, o.pathId); sc.rmId = o.pathId; }
+  }
+  sc.locators = [];
+  if (sc.raceManager) for (const p of sc.raceManager.onlineLocators || []) {
+    if (!sc.tr.has(p.m_PathID)) continue;
+    const w = sc.worldOf(p.m_PathID), f = qrot(w.rot, [0, 0, 1]);
+    sc.locators.push({ x: w.pos[0], y: w.pos[1], z: w.pos[2], fx: f[0], fz: f[2] });
+  }
+  sc.hasLap = !!(sc.raceManager && sc.raceManager.lapManager && sc.raceManager.lapManager.m_PathID);
+  sc.circuit = sc.raceManager ? sc.raceManager.CircuitName : '';
+  return sc;
+}
+
+function decodeMesh(m) {
+  if (m.m_MeshCompression) return null;
+  const vd = m.m_VertexData, n = vd.m_VertexCount, ch = vd.m_Channels;
+  if (!n || !ch || !ch[0] || ch[0].dimension === 0) return null;
+  const nStreams = Math.max(...ch.map(c => c.stream)) + 1, stride = new Array(nStreams).fill(0), start = new Array(nStreams).fill(0);
+  const fsz = { 0: 4, 1: 2, 2: 1, 3: 1, 4: 2, 5: 2, 6: 1, 7: 1, 8: 2, 9: 2, 10: 4, 11: 4 };
+  for (const c of ch) { const d = c.dimension & 0xf; if (!d) continue; stride[c.stream] = Math.max(stride[c.stream], c.offset + d * (fsz[c.format] || 4)); }
+  let off = 0; for (let s = 0; s < nStreams; s++) { start[s] = off; off += stride[s] * n; off = (off + 15) & ~15; }
+  const pc = ch[0]; if (pc.format !== 0) return null;
+  const dv = new DataView(vd.m_DataSize.buffer, vd.m_DataSize.byteOffset, vd.m_DataSize.byteLength);
+  const pos = new Float32Array(n * 3), d = pc.dimension & 0xf;
+  for (let i = 0; i < n; i++) { const p = start[pc.stream] + i * stride[pc.stream] + pc.offset; pos[i * 3] = dv.getFloat32(p, true); pos[i * 3 + 1] = dv.getFloat32(p + 4, true); pos[i * 3 + 2] = d > 2 ? dv.getFloat32(p + 8, true) : 0; }
+  const ib = m.m_IndexBuffer, idv = new DataView(ib.buffer, ib.byteOffset, ib.byteLength), wide = m.m_IndexFormat === 1, tris = [];
+  for (const sm of m.m_SubMeshes) {
+    if (sm.topology !== 0) continue;
+    const sz = wide ? 4 : 2, first = sm.firstByte / sz;
+    for (let k = 0; k < sm.indexCount; k++) { const p = (first + k) * sz; tris.push((wide ? idv.getUint32(p, true) : idv.getUint16(p, true)) + sm.baseVertex); }
+  }
+  return { pos, tris: Uint32Array.from(tris) };
+}
+
+// kumpulkan mesh layer Ground (dunia)
+function loadGround(sc) {
+  const { b, sf } = sc;
+  const h = TA.readRange(b, 0, 64), ms = new DataView(h.buffer, h.byteOffset).getUint32(20, false);
+  const sa = TA.parseSF(TA.readRange(b, 0, 48 + ms + 16));
+  sa.u8 = null;
+  const meshCache = new Map(), out = [];
+  for (const o of sf.objects) {
+    if (sf.types[o.typeIdx].classId !== 33) continue;
+    const mf = TA.readObj(sf, o.pathId), go = sc.go.get(mf.m_GameObject.m_PathID);
+    if (!go || go.m_Layer !== GROUND_LAYER || !go.m_IsActive) continue;
+    const key = mf.m_Mesh.m_FileID + ':' + mf.m_Mesh.m_PathID;
+    let mesh = meshCache.get(key);
+    if (mesh === undefined) {
+      mesh = null;
+      try {
+        if (mf.m_Mesh.m_FileID === 1) {
+          const so = sa.byPath.get(mf.m_Mesh.m_PathID);
+          if (so && sa.types[so.typeIdx].classId === 43) {
+            const raw = TA.readRange(b, sa.dataOffset + so.byteStart, sa.dataOffset + so.byteStart + so.byteSize);
+            const m = TA.readVal(sa.types[so.typeIdx].root, new R(raw, true)); mesh = decodeMesh(m); if (mesh) mesh.name = m.m_Name;
+          }
+        } else if (mf.m_Mesh.m_FileID === 0 && sf.byPath.has(mf.m_Mesh.m_PathID)) { const m = TA.readObj(sf, mf.m_Mesh.m_PathID); mesh = decodeMesh(m); if (mesh) mesh.name = m.m_Name; }
+      } catch (e) { mesh = null; }
+      meshCache.set(key, mesh);
+    }
+    if (!mesh) continue;
+    const tid = (go.m_Component || []).map(c => c.component.m_PathID).find(id => sc.tr.has(id));
+    const w = sc.worldOf(tid), n = mesh.pos.length / 3, wp = new Float32Array(mesh.pos.length);
+    for (let i = 0; i < n; i++) {
+      const v = qrot(w.rot, [mesh.pos[i * 3] * w.scl[0], mesh.pos[i * 3 + 1] * w.scl[1], mesh.pos[i * 3 + 2] * w.scl[2]]);
+      wp[i * 3] = v[0] + w.pos[0]; wp[i * 3 + 1] = v[1] + w.pos[1]; wp[i * 3 + 2] = v[2] + w.pos[2];
+    }
+    out.push({ name: go.m_Name, mesh: mesh.name, pos: wp, tris: mesh.tris });
+  }
+  return out;
+}
+TA.loadScene = loadScene; TA.loadGround = loadGround;
+})(TA);
+
+// ===== TA editor: logika raster + UI =====
+(function(TA){
+'use strict';
+const E = {};
+
+// ---------- raster peta ----------
+function classOfMesh(n) { n = (n || '').toLowerCase(); if (/grass|rumput/.test(n)) return 2; if (/dirt|sand|gravel|mud/.test(n)) return 3; return 1; }
+function buildRaster(ground) {
+  let mnx = 1e12, mxx = -1e12, mnz = 1e12, mxz = -1e12;
+  for (const m of ground) for (let i = 0; i < m.pos.length; i += 3) { const x = m.pos[i], z = m.pos[i + 2]; if (x < mnx) mnx = x; if (x > mxx) mxx = x; if (z < mnz) mnz = z; if (z > mxz) mxz = z; }
+  const span = Math.max(mxx - mnx, mxz - mnz); let cell = 1; while (span / cell > 3200) cell *= 1.5;
+  const W = Math.ceil((mxx - mnx) / cell) + 1, H = Math.ceil((mxz - mnz) / cell) + 1;
+  const cls = new Uint8Array(W * H), hgt = new Float32Array(W * H).fill(NaN);
+  const order = ground.map(m => ({ m, c: classOfMesh(m.name + ' ' + m.mesh) })).sort((a, b) => (b.c === 1 ? 0 : b.c === 3 ? 1 : 2) - (a.c === 1 ? 0 : a.c === 3 ? 1 : 2));
+  // urut: rumput (2) dulu, lalu tanah (3), lalu jalan (1) agar jalan menimpa
+  order.sort((a, b) => ({ 2: 0, 3: 1, 1: 2 })[a.c] - ({ 2: 0, 3: 1, 1: 2 })[b.c]);
+  for (const { m, c } of order) {
+    const p = m.pos, t = m.tris;
+    for (let i = 0; i < t.length; i += 3) {
+      const a = t[i] * 3, b = t[i + 1] * 3, d = t[i + 2] * 3;
+      const ax = (p[a] - mnx) / cell, az = (mxz - p[a + 2]) / cell, bx = (p[b] - mnx) / cell, bz = (mxz - p[b + 2]) / cell, dx = (p[d] - mnx) / cell, dz = (mxz - p[d + 2]) / cell;
+      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, dx))), x1 = Math.min(W - 1, Math.ceil(Math.max(ax, bx, dx)));
+      const z0 = Math.max(0, Math.floor(Math.min(az, bz, dz))), z1 = Math.min(H - 1, Math.ceil(Math.max(az, bz, dz)));
+      const den = (bz - dz) * (ax - dx) + (dx - bx) * (az - dz); if (Math.abs(den) < 1e-9) continue;
+      for (let zz = z0; zz <= z1; zz++) for (let xx = x0; xx <= x1; xx++) {
+        const px = xx + 0.5, pz = zz + 0.5;
+        const l1 = ((bz - dz) * (px - dx) + (dx - bx) * (pz - dz)) / den, l2 = ((dz - az) * (px - dx) + (ax - dx) * (pz - dz)) / den, l3 = 1 - l1 - l2;
+        if (l1 < -0.02 || l2 < -0.02 || l3 < -0.02) continue;
+        const k = zz * W + xx, y = l1 * p[a + 1] + l2 * p[b + 1] + l3 * p[d + 1];
+        cls[k] = c; if (!(hgt[k] >= y)) hgt[k] = y;
+      }
+    }
+  }
+  return { cls, hgt, W, H, cell, minX: mnx, maxZ: mxz, maxX: mxx, minZ: mnz };
+}
+const cellOf = (rs, x, z) => { const cx = Math.floor((x - rs.minX) / rs.cell), cz = Math.floor((rs.maxZ - z) / rs.cell); return (cx < 0 || cz < 0 || cx >= rs.W || cz >= rs.H) ? -1 : cz * rs.W + cx; };
+function groundY(rs, x, z, fallback) { const k = cellOf(rs, x, z); if (k >= 0 && !isNaN(rs.hgt[k])) return rs.hgt[k]; return fallback; }
+function runLen(rs, x, z, dx, dz, max) { let t = 0; while (t < max) { const k = cellOf(rs, x + dx * t, z + dz * t); if (k < 0 || rs.cls[k] !== 1) break; t += rs.cell * 0.5; } return t; }
+// arah sumbu jalan & lebar di titik (x,z); null jika bukan jalan
+function analyzeAt(rs, x, z) {
+  let cx = x, cz = z, k = cellOf(rs, cx, cz);
+  if (k < 0 || rs.cls[k] !== 1) { // cari jalan terdekat dalam 8 m
+    let found = false;
+    for (let r = rs.cell; r <= 8 && !found; r += rs.cell) for (let a = 0; a < 360 && !found; a += 20) { const tx = x + Math.cos(a * Math.PI / 180) * r, tz = z + Math.sin(a * Math.PI / 180) * r, kk = cellOf(rs, tx, tz); if (kk >= 0 && rs.cls[kk] === 1) { cx = tx; cz = tz; found = true; } }
+    if (!found) return null;
+  }
+  let best = -1, ba = 0;
+  for (let a = 0; a < 180; a += 5) { const dx = Math.cos(a * Math.PI / 180), dz = Math.sin(a * Math.PI / 180), L = runLen(rs, cx, cz, dx, dz, 80) + runLen(rs, cx, cz, -dx, -dz, 80); if (L > best) { best = L; ba = a; } }
+  const dx = Math.cos(ba * Math.PI / 180), dz = Math.sin(ba * Math.PI / 180), px = -dz, pz = dx;
+  const wl = runLen(rs, cx, cz, px, pz, 60) + runLen(rs, cx, cz, -px, -pz, 60);
+  return { x: cx, z: cz, dx, dz, width: Math.min(40, Math.max(6, Math.round((wl + 1.5) * 2) / 2)), along: best };
+}
+// tentukan tanda arah: ref = vektor acuan
+const signTo = (d, ref) => (d.dx * ref.x + d.dz * ref.z) >= 0 ? { x: d.dx, z: d.dz } : { x: -d.dx, z: -d.dz };
+function nearestLocator(sc, x, z) { let b = null, bd = 1e12; for (const l of sc.locators) { const d = Math.hypot(l.x - x, l.z - z); if (d < bd) { bd = d; b = l; } } return bd < 150 ? b : null; }
+
+// pasang arah otomatis untuk gerbang yang auto
+function autoOrient(gates, rs, sc) {
+  gates.forEach((g, i) => {
+    if (!g.auto) return;
+    const a = analyzeAt(rs, g.x, g.z);
+    let ref;
+    if (i > 0) ref = { x: g.x - gates[i - 1].x, z: g.z - gates[i - 1].z };
+    else { const l = nearestLocator(sc, g.x, g.z); ref = l ? { x: l.fx, z: l.fz } : (gates[1] ? { x: gates[1].x - g.x, z: gates[1].z - g.z } : { x: 0, z: 1 }); }
+    if (!a) { const rl = Math.hypot(ref.x, ref.z) || 1; g.fx = ref.x / rl; g.fz = ref.z / rl; if (!g.width) g.width = 14; return; }
+    const d = signTo(a, ref); g.fx = d.x; g.fz = d.z; if (g.autoWidth !== false) g.width = a.width;
+  });
+}
+function toConfig(gates, rs, sc, opts) {
+  return {
+    sameStartFinish: opts.same, enableSectors: opts.sectors,
+    gates: gates.map((g, i) => ({ name: g.name, x: g.x, z: g.z, y: groundY(rs, g.x, g.z, sc.locators[0] ? sc.locators[0].y : 0) + opts.height / 2, fx: g.fx, fz: g.fz, width: g.width, height: opts.height, sectorEnd: i > 0 && !!g.sectorEnd }))
+  };
+}
+function validate(gates, opts) {
+  const n = gates.length, o = { err: null, warn: null, ends: [] };
+  if (n < 2) { o.err = 'Minimal 2 gerbang'; return o; }
+  if (opts.sectors) {
+    if (!opts.same) o.warn = 'Sektor butuh Start/Finish di garis yang sama, sektor dinonaktifkan';
+    else { gates.forEach((g, i) => { if (i > 0 && g.sectorEnd) o.ends.push(i); }); if (!o.ends.length) o.warn = 'Tandai minimal 1 gerbang tengah sebagai akhir sektor, sektor dinonaktifkan'; else if (o.ends.length + 1 > 16) { o.warn = 'Maksimal 16 sektor'; o.ends = []; } }
+  }
+  return o;
+}
+E._logic = { buildRaster, analyzeAt, groundY, autoOrient, toConfig, validate, nearestLocator, cellOf };
+TA.Editor = E;
+})(TA);
+
+// ===== TA editor: UI =====
+(function(TA){
+'use strict';
+const L = TA.Editor._logic;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tick = () => new Promise(r => setTimeout(r, 30));
+
+function lapGateCount(v) {
+  const mb = TA.readObj(v.sf, v.raceManager.lapManager.m_PathID); if (!mb) return -1;
+  const go = v.go.get(mb.m_GameObject.m_PathID); if (!go) return -1;
+  const tid = go.m_Component.map(c => c.component.m_PathID).find(id => v.tr.has(id));
+  return tid ? v.tr.get(tid).m_Children.length : -1;
+}
+
+function open(opts) {
+  if (document.getElementById('taed')) return;
+  const ov = document.createElement('div'); ov.id = 'taed';
+  ov.innerHTML = `<div class="te-in">
+  <div class="te-bar"><b>Editor Time Attack</b><button class="sec te-x" id="te_x">Tutup</button></div>
+  <div id="te_load">
+    <p class="mut">Pilih file bundle map. Android wajib, iOS opsional (gerbang yang sama dipasang ke keduanya). File asli tidak diubah, hasilnya berupa file baru.</p>
+    <div class="mut">Android.track</div><input type="file" id="te_fa">
+    <div class="mut">iOS.track (opsional)</div><input type="file" id="te_fi">
+    <button id="te_go">Muat peta</button><div id="te_st" class="mut"></div>
+  </div>
+  <div id="te_main" style="display:none">
+    <canvas id="te_cv"></canvas>
+    <div class="te-row"><button class="sec" id="te_add">Tambah</button><button class="sec" id="te_mv">Pindah</button><button class="sec" id="te_vw">Lihat</button><button class="sec" id="te_fit">Peta penuh</button><button class="sec" id="te_grid">Ke grid</button></div>
+    <div id="te_hint" class="mut"></div>
+    <label class="row"><input type="checkbox" id="te_same" checked>Start dan Finish di garis yang sama</label>
+    <label class="row"><input type="checkbox" id="te_sec">Aktifkan sektor</label>
+    <div class="mut">Tinggi gerbang (m)</div><input type="number" id="te_h" value="5" min="3" max="12" step="0.5">
+    <div id="te_sel"></div><h2>Daftar gerbang</h2><div id="te_list"></div>
+    <div id="te_val" class="mut"></div>
+    <button id="te_apply">Terapkan ke bundle</button><div id="te_out"></div>
+  </div></div>`;
+  document.body.appendChild(ov);
+  const $ = id => ov.querySelector('#' + id);
+  $('te_x').onclick = () => { ov.remove(); };
+  const st = t => { $('te_st').textContent = t; };
+  const S = { sc: null, rs: null, gates: [], sel: -1, mode: 'add', o: { same: true, sectors: false, height: 5 }, view: { k: 1, ox: 0, oy: 0 }, off: null, locked: false, files: {} };
+
+  $('te_go').onclick = async () => {
+    const fa = $('te_fa').files[0], fi = $('te_fi').files[0];
+    if (!fa) return st('Pilih file Android.track dulu.');
+    try {
+      st('Membaca file...'); await tick();
+      const bufA = new Uint8Array(await fa.arrayBuffer()); S.files = { and: bufA, ios: fi ? new Uint8Array(await fi.arrayBuffer()) : null };
+      st('Membongkar bundle...'); await tick();
+      S.sc = TA.loadScene(bufA);
+      st('Membaca geometri jalan...'); await tick();
+      const ground = TA.loadGround(S.sc);
+      if (!ground.length) throw new Error('Tidak ada mesh layer Ground di map ini, peta tidak bisa digambar.');
+      st('Menggambar peta...'); await tick();
+      S.rs = L.buildRaster(ground); buildOff();
+      S.locked = S.sc.hasLap;
+      try { const sv = JSON.parse(localStorage.getItem('frl_te_' + opts.id + '_' + S.sc.circuit)); if (sv && sv.gates) { S.gates = sv.gates; S.o = sv.o; } } catch {}
+      $('te_load').style.display = 'none'; $('te_main').style.display = 'block';
+      $('te_same').checked = S.o.same; $('te_sec').checked = S.o.sectors; $('te_h').value = S.o.height;
+      sizeCanvas(); fit(); renderAll();
+      if (S.locked) $('te_val').textContent = 'Map ini sudah punya Time Attack. Penggantian belum didukung, jadi penerapan dinonaktifkan.';
+    } catch (e) { st('Gagal: ' + e.message); }
+  };
+
+  // ---------- kanvas ----------
+  const cv = $('te_cv'); let cssW = 300, cssH = 300;
+  function sizeCanvas() { const dpr = window.devicePixelRatio || 1; cssW = cv.clientWidth || 320; cssH = cv.clientHeight || 360; cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr); }
+  function buildOff() {
+    const rs = S.rs, c = document.createElement('canvas'); c.width = rs.W; c.height = rs.H;
+    const x = c.getContext('2d'), im = x.createImageData(rs.W, rs.H), col = { 0: [15, 17, 21], 1: [165, 165, 172], 2: [44, 94, 50], 3: [118, 92, 56] };
+    for (let i = 0; i < rs.cls.length; i++) { const k = col[rs.cls[i]], p = i * 4; im.data[p] = k[0]; im.data[p + 1] = k[1]; im.data[p + 2] = k[2]; im.data[p + 3] = 255; }
+    x.putImageData(im, 0, 0); S.off = c;
+  }
+  const w2s = (x, z) => [(x - S.rs.minX) * S.view.k + S.view.ox, (S.rs.maxZ - z) * S.view.k + S.view.oy];
+  const s2w = (sx, sy) => [S.rs.minX + (sx - S.view.ox) / S.view.k, S.rs.maxZ - (sy - S.view.oy) / S.view.k];
+  function fit() { const rs = S.rs, wx = rs.maxX - rs.minX, wz = rs.maxZ - rs.minZ, k = Math.min(cssW / wx, cssH / wz) * 0.97; S.view = { k, ox: (cssW - wx * k) / 2, oy: (cssH - wz * k) / 2 }; draw(); }
+  function draw() {
+    if (!S.rs) return;
+    const dpr = window.devicePixelRatio || 1, ctx = cv.getContext('2d'), rs = S.rs, v = S.view;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#0f1115'; ctx.fillRect(0, 0, cssW, cssH);
+    ctx.imageSmoothingEnabled = v.k * rs.cell < 3;
+    ctx.drawImage(S.off, v.ox, v.oy, rs.W * rs.cell * v.k, rs.H * rs.cell * v.k);
+    for (const l of S.sc.locators) { const [x, y] = w2s(l.x, l.z); ctx.fillStyle = '#ff4d4d'; ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); ctx.strokeStyle = '#ffd21f'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + l.fx * 14, y - l.fz * 14); ctx.stroke(); }
+    const va = L.validate(S.gates, S.o);
+    S.gates.forEach((g, i) => {
+      if (g.fx === undefined) return;
+      const rx = g.fz, rz = -g.fx, h = g.width / 2, [x1, y1] = w2s(g.x - rx * h, g.z - rz * h), [x2, y2] = w2s(g.x + rx * h, g.z + rz * h), [cx, cy] = w2s(g.x, g.z);
+      const col = i === 0 ? '#ffffff' : (va.ends.includes(i) ? '#33d1ff' : '#3ddc84');
+      ctx.strokeStyle = i === S.sel ? '#ff9f1c' : col; ctx.lineWidth = i === S.sel ? 5 : 3; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      const ax = cx + g.fx * 16, ay = cy - g.fz * 16; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ax, ay);
+      ctx.lineTo(ax - (g.fx * 6 - g.fz * 4), ay + (g.fz * 6 + g.fx * 4)); ctx.moveTo(ax, ay); ctx.lineTo(ax - (g.fx * 6 + g.fz * 4), ay + (g.fz * 6 - g.fx * 4)); ctx.stroke();
+      ctx.fillStyle = '#000'; ctx.fillRect(cx - 9, cy - 24, 18, 14); ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.fillText(i, cx, cy - 13);
+    });
+  }
+  // sentuhan: geser, cubit, ketuk
+  const ptr = new Map(); let tap = null;
+  cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, { x: e.offsetX, y: e.offsetY }); tap = ptr.size === 1 ? { x: e.offsetX, y: e.offsetY, t: Date.now(), moved: false } : null; });
+  cv.addEventListener('pointermove', e => {
+    const p = ptr.get(e.pointerId); if (!p) return; const nx = e.offsetX, ny = e.offsetY, v = S.view;
+    if (ptr.size === 1) { v.ox += nx - p.x; v.oy += ny - p.y; if (tap && Math.hypot(nx - tap.x, ny - tap.y) > 8) tap.moved = true; }
+    else if (ptr.size === 2) {
+      const o = [...ptr.entries()].find(([id]) => id !== e.pointerId)[1], pd = Math.hypot(p.x - o.x, p.y - o.y) || 1, nd = Math.hypot(nx - o.x, ny - o.y), s = nd / pd;
+      const pm = { x: (p.x + o.x) / 2, y: (p.y + o.y) / 2 }, nm = { x: (nx + o.x) / 2, y: (ny + o.y) / 2 }, wx = (pm.x - v.ox) / v.k, wy = (pm.y - v.oy) / v.k;
+      v.k = Math.min(60, Math.max(0.05, v.k * s)); v.ox = nm.x - wx * v.k; v.oy = nm.y - wy * v.k; if (tap) tap.moved = true;
+    }
+    p.x = nx; p.y = ny; draw();
+  });
+  const up = e => { if (tap && !tap.moved && ptr.size === 1 && Date.now() - tap.t < 600) onTap(tap.x, tap.y); ptr.delete(e.pointerId); tap = null; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', e => { ptr.delete(e.pointerId); tap = null; });
+  cv.addEventListener('wheel', e => { e.preventDefault(); const v = S.view, s = e.deltaY < 0 ? 1.25 : 0.8, wx = (e.offsetX - v.ox) / v.k, wy = (e.offsetY - v.oy) / v.k; v.k = Math.min(60, Math.max(0.05, v.k * s)); v.ox = e.offsetX - wx * v.k; v.oy = e.offsetY - wy * v.k; draw(); }, { passive: false });
+
+  function nearestGate(sx, sy, r) { let b = -1, bd = r; S.gates.forEach((g, i) => { const [x, y] = w2s(g.x, g.z), d = Math.hypot(x - sx, y - sy); if (d < bd) { bd = d; b = i; } }); return b; }
+  function onTap(sx, sy) {
+    if (S.locked) return;
+    const [x, z] = s2w(sx, sy);
+    if (S.mode === 'move') { if (S.sel >= 0) { const g = S.gates[S.sel]; g.x = x; g.z = z; g.auto = true; g.autoWidth = true; reorient(); } return; }
+    const n = nearestGate(sx, sy, S.mode === 'view' ? 26 : 16);
+    if (n >= 0) { S.sel = n; renderAll(); return; }
+    if (S.mode !== 'add') return;
+    if (S.gates.length >= 30) return;
+    S.gates.push({ name: S.gates.length === 0 ? 'Start_Finish' : 'Gate_' + S.gates.length, x, z, auto: true, autoWidth: true, sectorEnd: false });
+    S.sel = S.gates.length - 1; reorient();
+  }
+  function reorient() { L.autoOrient(S.gates, S.rs, S.sc); save(); renderAll(); }
+  const save = () => { try { localStorage.setItem('frl_te_' + opts.id + '_' + S.sc.circuit, JSON.stringify({ gates: S.gates, o: S.o })); } catch {} };
+
+  // ---------- panel ----------
+  function roles() {
+    const va = L.validate(S.gates, S.o), n = S.gates.length, hs = va.ends.length > 0;
+    return S.gates.map((g, i) => {
+      const k = 1 + va.ends.filter(q => q < i).length;
+      if (i === 0) return (S.o.same ? 'Start/Finish' : 'Start') + (hs ? ` · akhir S${va.ends.length + 1} · awal S1` : '');
+      if (va.ends.includes(i)) return `akhir S${k} · awal S${k + 1}`;
+      if (!S.o.same && i === n - 1) return 'Finish';
+      return hs ? `di dalam S${k}` : '';
+    });
+  }
+  function renderAll() {
+    const modeTxt = { add: 'Mode Tambah: ketuk peta untuk menaruh gerbang berikutnya (ikuti arah balap). Ketuk gerbang yang ada untuk memilihnya.', move: 'Mode Pindah: ketuk lokasi baru untuk memindahkan gerbang terpilih.', view: 'Mode Lihat: geser dan cubit untuk memperbesar; ketuk gerbang untuk memilih.' }[S.mode];
+    $('te_hint').textContent = S.locked ? 'Map ini sudah punya Time Attack.' : modeTxt;
+    ['add', 'mv', 'vw'].forEach(k => { const m = { add: 'add', mv: 'move', vw: 'view' }[k]; $('te_' + k).style.outline = S.mode === m ? '2px solid var(--acc)' : 'none'; });
+    const rl = roles(), va = L.validate(S.gates, S.o);
+    $('te_list').innerHTML = S.gates.map((g, i) => `<div class="card zone" data-i="${i}" style="${i === S.sel ? 'outline:2px solid #ff9f1c' : ''}"><b>${i}. ${esc(g.name)}</b><div class="mut">${esc(rl[i])} · lebar ${g.width ? g.width.toFixed(1) : '?'} m</div></div>`).join('') || '<div class="mut">Belum ada gerbang. Ketuk peta, atau tombol "Ke grid" untuk start otomatis.</div>';
+    ov.querySelectorAll('#te_list .card').forEach(c => c.onclick = () => { S.sel = +c.dataset.i; renderAll(); });
+    $('te_val').textContent = S.locked ? $('te_val').textContent : (va.err ? va.err : (va.warn || (S.gates.length + ' gerbang siap diterapkan.')));
+    $('te_apply').disabled = S.locked || !!va.err;
+    const i = S.sel, g = S.gates[i];
+    if (!g) { $('te_sel').innerHTML = ''; draw(); return; }
+    const sec = S.o.sectors && S.o.same && i > 0;
+    $('te_sel').innerHTML = `<h2>Gerbang ${i} terpilih</h2><div class="card zone"><div class="mut">${esc(rl[i])}</div>
+      <input id="te_nm" value="${esc(g.name)}" maxlength="30">
+      <div class="mut">Lebar: <span id="te_wv">${g.width.toFixed(1)}</span> m</div><input type="range" id="te_w" min="6" max="60" step="0.5" value="${g.width}">
+      <div class="te-row"><button class="sec" data-r="45">Kiri 45</button><button class="sec" data-r="5">Kiri 5</button><button class="sec" data-r="-5">Kanan 5</button><button class="sec" data-r="-45">Kanan 45</button></div>
+      <div class="te-row"><button class="sec" id="te_flip">Balik arah</button><button class="sec" id="te_auto">Auto arah dan lebar</button></div>
+      <div class="te-row"><button class="sec" id="te_up">Naik</button><button class="sec" id="te_dn">Turun</button><button class="sec" id="te_del">Hapus</button></div>
+      ${sec ? `<label class="row"><input type="checkbox" id="te_se" ${g.sectorEnd ? 'checked' : ''}>Akhir sektor di gerbang ini</label>` : ''}</div>`;
+    const dis = S.locked;
+    ov.querySelectorAll('#te_sel button, #te_sel input').forEach(el => { if (dis) el.disabled = true; });
+    $('te_nm').onchange = e => { g.name = e.target.value.trim() || ('Gate_' + i); save(); renderAll(); };
+    $('te_w').oninput = e => { g.width = +e.target.value; g.autoWidth = false; $('te_wv').textContent = g.width.toFixed(1); save(); draw(); };
+    ov.querySelectorAll('#te_sel [data-r]').forEach(b => b.onclick = () => { const a = +b.dataset.r * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), fx = g.fx * c - g.fz * s, fz = g.fx * s + g.fz * c; g.fx = fx; g.fz = fz; g.auto = false; save(); draw(); });
+    $('te_flip').onclick = () => { g.fx = -g.fx; g.fz = -g.fz; g.auto = false; save(); draw(); };
+    $('te_auto').onclick = () => { g.auto = true; g.autoWidth = true; reorient(); };
+    $('te_up').onclick = () => { if (i > 0) { [S.gates[i - 1], S.gates[i]] = [S.gates[i], S.gates[i - 1]]; S.sel = i - 1; reorient(); } };
+    $('te_dn').onclick = () => { if (i < S.gates.length - 1) { [S.gates[i + 1], S.gates[i]] = [S.gates[i], S.gates[i + 1]]; S.sel = i + 1; reorient(); } };
+    $('te_del').onclick = () => { S.gates.splice(i, 1); S.sel = Math.min(S.sel, S.gates.length - 1); reorient(); };
+    if (sec) $('te_se').onchange = e => { g.sectorEnd = e.target.checked; save(); renderAll(); };
+    draw();
+  }
+  ['add', 'mv', 'vw'].forEach(k => $('te_' + k).onclick = () => { S.mode = { add: 'add', mv: 'move', vw: 'view' }[k]; renderAll(); });
+  $('te_fit').onclick = fit;
+  $('te_grid').onclick = () => {
+    const l = S.sc.locators[0]; if (!l) return;
+    if (!S.gates.length && !S.locked) { S.gates.push({ name: 'Start_Finish', x: l.x + l.fx * 15, z: l.z + l.fz * 15, auto: true, autoWidth: true, sectorEnd: false }); S.sel = 0; reorient(); }
+    const v = S.view; v.k = Math.max(v.k, 3); const [sx, sy] = [(l.x - S.rs.minX) * v.k, (S.rs.maxZ - l.z) * v.k]; v.ox = cssW / 2 - sx; v.oy = cssH / 2 - sy; draw();
+  };
+  $('te_same').onchange = e => { S.o.same = e.target.checked; save(); renderAll(); };
+  $('te_sec').onchange = e => { S.o.sectors = e.target.checked; save(); renderAll(); };
+  $('te_h').onchange = e => { S.o.height = Math.min(12, Math.max(3, +e.target.value || 5)); e.target.value = S.o.height; save(); };
+  window.addEventListener('resize', () => { if (S.rs) { sizeCanvas(); draw(); } });
+
+  // ---------- terapkan ----------
+  $('te_apply').onclick = async () => {
+    const out = $('te_out'); out.innerHTML = '<div class="mut">Memproses...</div>'; $('te_apply').disabled = true; await tick();
+    try {
+      const cfg = L.toConfig(S.gates, S.rs, S.sc, S.o), res = {}, lines = [];
+      for (const [key, label, fname] of [['and', 'Android', 'Android.track'], ['ios', 'iOS', 'iOS.track']]) {
+        if (!S.files[key]) continue;
+        const r = TA.patchBundle(S.files[key], cfg), v = TA.loadScene(new Uint8Array(r.bytes));
+        if (!v.hasLap) throw new Error(label + ': hasil tidak terbaca benar (RaceManager)');
+        const gc = lapGateCount(v); if (gc !== cfg.gates.length) throw new Error(label + ': jumlah gerbang hasil ' + gc + ' tidak sesuai');
+        const blob = new Blob([r.bytes], { type: 'application/octet-stream' }), mb = r.bytes.length / 1048576;
+        res[key] = blob; const url = URL.createObjectURL(blob);
+        lines.push(`<div class="card zone"><b>${label}: ${mb.toFixed(2)} MB</b>${opts.limitMB && mb > opts.limitMB ? `<div class="mut" style="color:var(--err)">Melebihi batas ${opts.limitMB} MB, upload akan ditolak.</div>` : ''}<a href="${url}" download="${fname}"><div class="btn">Unduh ${fname} (Time Attack)</div></a></div>`);
+      }
+      out.innerHTML = lines.join('') + '<div class="mut">Sudah disiapkan untuk upload. Tutup editor, lalu ketuk "Upload bundle" di layar map.</div>';
+      opts.onDone && opts.onDone({ and: res.and || null, ios: res.ios || null, count: cfg.gates.length });
+    } catch (e) { out.innerHTML = `<div class="mut" style="color:var(--err)">Gagal: ${esc(e.message)}</div>`; }
+    $('te_apply').disabled = false;
+  };
+}
+window.TAEditor = { open };
+})(TA);
+
 </script>
 </body>
 </html>
