@@ -40,6 +40,8 @@ textarea.code{font:12px/1.35 monospace}
 .te-row{display:flex;gap:6px;flex-wrap:wrap}.te-row button{width:auto;flex:1;min-width:70px;padding:9px 6px}
 #te_cv{width:100%;height:58vh;touch-action:none;border-radius:8px;background:#0f1115;display:block;margin:8px 0}
 input[type=range]{padding:0}
+#taat{position:fixed;inset:0;z-index:100;background:var(--bg);overflow:auto}
+#at_cv{width:100%;height:55vh;touch-action:none;border-radius:8px;background:#0f1115;display:block;margin:8px 0}
 </style>
 </head>
 <body>
@@ -350,6 +352,9 @@ function showEdit(id) {
   <div class="mut">Status di server: ${it.lap ? 'aktif' : 'tidak aktif'}. Gerbang dan sektor ada di dalam bundle, jadi tidak bisa diubah setelah build. Panel ini merancang susunannya dan membuat skrip Unity untuk membuatnya.</div>
   <button class="sec" id="te_open" ${dis}>Editor Time Attack untuk file .track</button>
   <div class="mut" id="te_state">${S.patched && S.patched.id === it.id ? 'Bundle Time Attack siap (' + S.patched.count + ' gerbang). Ketuk "Upload bundle" di atas.' : 'Pasang gerbang dan sektor langsung ke file .track dari HP.'}</div>
+  <h2>Atlas dan logo sponsor</h2>
+  <button class="sec" id="at_open" ${dis}>Editor atlas / logo sponsor (.track)</button>
+  <div class="mut" id="at_state">${S.patched && S.patched.id === it.id && S.patched.atlas ? 'Atlas sudah diperbarui. Ketuk "Upload bundle" di atas.' : 'Ganti gambar atlas (logo sponsor) langsung di file .track.'}</div>
   <details><summary>Rancang untuk skrip Unity (PC)</summary><div id="taBox"></div></details>
   <h2>Versi dan pengajuan</h2>
   <div class="mut">Draft ${esc(it.ver || '-')}, terbit ${esc(it.pub || '-')}</div>
@@ -388,9 +393,15 @@ function showEdit(id) {
     const l = shotList(); l.splice(+b.dataset.x, 1);
     await fn('UpdateDraftFiles', {Id:id_, Screenshots:l});
   }));
+  $('at_open').onclick = () => {
+    if (!window.TAAtlas) return msg('Editor atlas gagal dimuat. Muat ulang halaman.', 'err');
+    const prev = () => S.patched && S.patched.id === id_ ? S.patched : null;
+    TAAtlas.open({ id: id_, limitMB: S.maxMB, base: prev(), onDone: r => { const p = prev() || {}; S.patched = { ...p, id: id_, and: r.and || p.and, ios: r.ios || p.ios, atlas: true }; const el = $('at_state'); if (el) el.textContent = `Atlas diperbarui (${r.changed} blok). Ketuk "Upload bundle" di atas.`; } });
+  };
   $('te_open').onclick = () => {
     if (!window.TAEditor) return msg('Editor gagal dimuat. Muat ulang halaman.', 'err');
-    TAEditor.open({ id: id_, limitMB: S.maxMB, onDone: r => { S.patched = { id: id_, ...r }; const el = $('te_state'); if (el) el.textContent = `Bundle Time Attack siap (${r.count} gerbang). Ketuk "Upload bundle" di atas.`; } });
+    const prev0 = () => S.patched && S.patched.id === id_ ? S.patched : null;
+    TAEditor.open({ id: id_, limitMB: S.maxMB, base: prev0(), onDone: r => { const p = prev0() || {}; S.patched = { ...p, id: id_, ...r, and: r.and || p.and, ios: r.ios || p.ios }; const el = $('te_state'); if (el) el.textContent = `Bundle Time Attack siap (${r.count} gerbang). Ketuk "Upload bundle" di atas.`; } });
   };
   $('ub').onclick = () => act('Mengunggah bundle', async () => {
     const P = S.patched && S.patched.id === id_ ? S.patched : null;
@@ -404,7 +415,7 @@ function showEdit(id) {
     if (i) fs.unshift({name:'ios.track', blob:i, type:'application/octet-stream'});
     const us = await upload(fs);
     const p = {Id:id_, Tracks:us.map(u => ({Id:u.Id, Url:u.Url, Type:u.FileName === 'ios.track' ? 'track_ios' : 'track_and'})),
-      SizeAnd:mb(a), LapTiming:$('lap').checked || !!P};
+      SizeAnd:mb(a), LapTiming:$('lap').checked || !!(P && P.count > 0)};
     if (i) p.SizeIos = mb(i);
     await fn('UpdateDraftFiles', p);
   });
@@ -1155,7 +1166,7 @@ function open(opts) {
   const S = { sc: null, rs: null, gates: [], sel: -1, mode: 'add', o: { same: true, sectors: false, height: 5 }, view: { k: 1, ox: 0, oy: 0 }, off: null, locked: false, files: {} };
 
   $('te_go').onclick = async () => {
-    const fa = $('te_fa').files[0], fi = $('te_fi').files[0];
+    const fa = $('te_fa').files[0] || (opts.base && opts.base.and), fi = $('te_fi').files[0] || (opts.base && opts.base.ios);
     if (!fa) return st('Pilih file Android.track dulu.');
     try {
       st('Membaca file...'); await tick();
@@ -1319,6 +1330,539 @@ function open(opts) {
   };
 }
 window.TAEditor = { open };
+})(TA);
+
+</script>
+<script>
+// ===== Atlas: dekoder/enkoder ETC2 & ASTC 6x6 + patch blok bundle =====
+(function(TA){
+'use strict';
+const A = {};
+const clamp8 = v => v < 0 ? 0 : v > 255 ? 255 : v;
+const MOD = [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+const DIST = [3, 6, 11, 16, 23, 32, 41, 64];
+const EAC = [[-3,-6,-9,-15,2,5,8,14],[-3,-7,-10,-13,2,6,9,12],[-2,-5,-8,-13,1,4,7,12],[-2,-4,-6,-13,1,3,5,12],[-3,-6,-8,-12,2,5,7,11],[-3,-7,-9,-11,2,6,8,10],[-4,-7,-8,-11,3,6,7,10],[-3,-5,-8,-11,2,4,7,10],[-2,-6,-8,-10,1,5,7,9],[-2,-5,-8,-10,1,4,7,9],[-2,-4,-8,-10,1,3,7,9],[-2,-5,-7,-10,1,4,6,9],[-3,-4,-7,-10,2,3,6,9],[-1,-2,-3,-10,0,1,2,9],[-4,-6,-8,-9,3,5,7,8],[-3,-5,-7,-9,2,4,6,8]];
+const sx3 = v => v & 4 ? v - 8 : v;
+const x4 = c => (c << 4) | c, x5 = c => (c << 3) | (c >> 2), x6 = c => (c << 2) | (c >> 4), x7 = c => (c << 1) | (c >> 6);
+
+// blok RGB ETC2 (8 byte) -> out[16*3], indeks piksel p = x*4+y
+function etcRGBDecode(b, o, out) {
+  const b0 = b[o], b1 = b[o + 1], b2 = b[o + 2], b3 = b[o + 3];
+  const msb = (b[o + 4] << 8) | b[o + 5], lsb = (b[o + 6] << 8) | b[o + 7];
+  const sel = p => (((msb >> p) & 1) << 1) | ((lsb >> p) & 1);
+  const diff = (b3 >> 1) & 1;
+  let mode = 0; // 0 etc1, 1 T, 2 H, 3 planar
+  let R, G, B, dR, dG, dB;
+  if (diff) {
+    R = b0 >> 3; dR = sx3(b0 & 7); G = b1 >> 3; dG = sx3(b1 & 7); B = b2 >> 3; dB = sx3(b2 & 7);
+    if (R + dR < 0 || R + dR > 31) mode = 1; else if (G + dG < 0 || G + dG > 31) mode = 2; else if (B + dB < 0 || B + dB > 31) mode = 3;
+  }
+  if (mode === 0) {
+    const flip = b3 & 1, cw1 = (b3 >> 5) & 7, cw2 = (b3 >> 2) & 7;
+    let c1, c2;
+    if (diff) c1 = [x5(R), x5(G), x5(B)], c2 = [x5(R + dR), x5(G + dG), x5(B + dB)];
+    else c1 = [x4(b0 >> 4), x4(b1 >> 4), x4(b2 >> 4)], c2 = [x4(b0 & 15), x4(b1 & 15), x4(b2 & 15)];
+    for (let p = 0; p < 16; p++) {
+      const x = p >> 2, y = p & 3, second = flip ? y >= 2 : x >= 2, c = second ? c2 : c1, t = MOD[second ? cw2 : cw1], s = sel(p);
+      const m = s === 0 ? t[0] : s === 1 ? t[1] : s === 2 ? -t[0] : -t[1];
+      out[p * 3] = clamp8(c[0] + m); out[p * 3 + 1] = clamp8(c[1] + m); out[p * 3 + 2] = clamp8(c[2] + m);
+    }
+  } else if (mode === 1 || mode === 2) {
+    let c0, c1, d;
+    if (mode === 1) {
+      const r1 = ((b0 & 0x18) >> 1) | (b0 & 3), g1 = b1 >> 4, bl1 = b1 & 15, r2 = b2 >> 4, g2 = b2 & 15, bl2 = b3 >> 4;
+      c0 = [x4(r1), x4(g1), x4(bl1)]; c1 = [x4(r2), x4(g2), x4(bl2)];
+      d = DIST[(((b3 >> 2) & 3) << 1) | (b3 & 1)];
+      const paint = [c0, [clamp8(c1[0] + d), clamp8(c1[1] + d), clamp8(c1[2] + d)], c1, [clamp8(c1[0] - d), clamp8(c1[1] - d), clamp8(c1[2] - d)]];
+      for (let p = 0; p < 16; p++) { const c = paint[sel(p)]; out[p * 3] = c[0]; out[p * 3 + 1] = c[1]; out[p * 3 + 2] = c[2]; }
+    } else {
+      const r1 = (b0 >> 3) & 15, g1 = ((b0 & 7) << 1) | ((b1 >> 4) & 1), bl1 = (b1 & 8) | ((b1 & 3) << 1) | (b2 >> 7), r2 = (b2 >> 3) & 15, g2 = ((b2 & 7) << 1) | (b3 >> 7), bl2 = (b3 >> 3) & 15;
+      c0 = [x4(r1), x4(g1), x4(bl1)]; c1 = [x4(r2), x4(g2), x4(bl2)];
+      const v0 = (r1 << 8) | (g1 << 4) | bl1, v1 = (r2 << 8) | (g2 << 4) | bl2;
+      d = DIST[((b3 & 4) ) | ((b3 & 1) << 1) | (v0 >= v1 ? 1 : 0)];
+      const paint = [[clamp8(c0[0] + d), clamp8(c0[1] + d), clamp8(c0[2] + d)], [clamp8(c0[0] - d), clamp8(c0[1] - d), clamp8(c0[2] - d)], [clamp8(c1[0] + d), clamp8(c1[1] + d), clamp8(c1[2] + d)], [clamp8(c1[0] - d), clamp8(c1[1] - d), clamp8(c1[2] - d)]];
+      for (let p = 0; p < 16; p++) { const c = paint[sel(p)]; out[p * 3] = c[0]; out[p * 3 + 1] = c[1]; out[p * 3 + 2] = c[2]; }
+    }
+  } else {
+    const ro = x6((b0 >> 1) & 63), go = x7(((b0 & 1) << 6) | ((b1 >> 1) & 63)), bo = x6(((b1 & 1) << 5) | (b2 & 0x18) | ((b2 & 3) << 1) | (b3 >> 7));
+    const rh = x6(((b3 & 0x7c) >> 1) | (b3 & 1)), gh = x7(b4(b, o) >> 1), bh = x6(((b[o + 4] & 1) << 5) | (b[o + 5] >> 3)), rv = x6(((b[o + 5] & 7) << 3) | (b[o + 6] >> 5)), gv = x7(((b[o + 6] & 31) << 2) | (b[o + 7] >> 6)), bv = x6(b[o + 7] & 63);
+    for (let p = 0; p < 16; p++) {
+      const x = p >> 2, y = p & 3;
+      out[p * 3] = clamp8((x * (rh - ro) + y * (rv - ro) + 4 * ro + 2) >> 2); out[p * 3 + 1] = clamp8((x * (gh - go) + y * (gv - go) + 4 * go + 2) >> 2); out[p * 3 + 2] = clamp8((x * (bh - bo) + y * (bv - bo) + 4 * bo + 2) >> 2);
+    }
+  }
+}
+function b4(b, o) { return b[o + 4]; }
+function eacDecode(b, o, out, ch) { // alpha ke out[p*4+3]
+  const base = b[o], mul = b[o + 1] >> 4, tb = EAC[b[o + 1] & 15];
+  let bits = 0n; for (let i = 2; i < 8; i++) bits = (bits << 8n) | BigInt(b[o + i]);
+  for (let p = 0; p < 16; p++) { const s = Number((bits >> BigInt(45 - 3 * p)) & 7n); out[p * 4 + 3] = clamp8(base + tb[s] * mul); }
+}
+// decode seluruh tekstur ETC2 RGBA8 (47) / RGB (45): hasil RGBA baris-atas-dulu (sudah dibalik)
+A.decodeETC2 = function (data, w, h, hasAlpha) {
+  const out = new Uint8ClampedArray(w * h * 4), bw = w >> 2, bh = h >> 2, blk = new Uint8Array(48), al = new Uint8Array(64), stride = hasAlpha ? 16 : 8;
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    const o = (by * bw + bx) * stride;
+    if (hasAlpha) { eacDecode(data, o, al); etcRGBDecode(data, o + 8, blk); } else etcRGBDecode(data, o, blk);
+    for (let p = 0; p < 16; p++) {
+      const x = bx * 4 + (p >> 2), yu = by * 4 + (p & 3), y = h - 1 - yu, k = (y * w + x) * 4;
+      out[k] = blk[p * 3]; out[k + 1] = blk[p * 3 + 1]; out[k + 2] = blk[p * 3 + 2]; out[k + 3] = hasAlpha ? al[p * 4 + 3] : 255;
+    }
+  }
+  return out;
+};
+TA.Atlas = A;
+})(TA);
+
+// ===== Atlas: enkoder ETC2 (mode ETC1) + EAC alfa + ASTC 6x6 =====
+(function(TA){
+'use strict';
+const A = TA.Atlas;
+const clamp8 = v => v < 0 ? 0 : v > 255 ? 255 : v;
+const MOD = [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+const EAC = [[-3,-6,-9,-15,2,5,8,14],[-3,-7,-10,-13,2,6,9,12],[-2,-5,-8,-13,1,4,7,12],[-2,-4,-6,-13,1,3,5,12],[-3,-6,-8,-12,2,5,7,11],[-3,-7,-9,-11,2,6,8,10],[-4,-7,-8,-11,3,6,7,10],[-3,-5,-8,-11,2,4,7,10],[-2,-6,-8,-10,1,5,7,9],[-2,-5,-8,-10,1,4,7,9],[-2,-4,-8,-10,1,3,7,9],[-2,-5,-7,-10,1,4,6,9],[-3,-4,-7,-10,2,3,6,9],[-1,-2,-3,-10,0,1,2,9],[-4,-6,-8,-9,3,5,7,8],[-3,-5,-7,-9,2,4,6,8]];
+const x4 = c => (c << 4) | c, x5 = c => (c << 3) | (c >> 2);
+
+// px: 16 piksel RGB (indeks p = x*4+y), keluar 8 byte
+function etcRGBEncode(px, out, o) {
+  let best = null;
+  for (let flip = 0; flip < 2; flip++) {
+    const grp = [[], []];
+    for (let p = 0; p < 16; p++) { const x = p >> 2, y = p & 3; grp[(flip ? y >= 2 : x >= 2) ? 1 : 0].push(p); }
+    const mean = grp.map(g => { let r = 0, gg = 0, b = 0; for (const p of g) { r += px[p * 3]; gg += px[p * 3 + 1]; b += px[p * 3 + 2]; } return [r / 8, gg / 8, b / 8]; });
+    for (let mode = 0; mode < 2; mode++) {
+      let q1, q2, c1, c2;
+      if (mode === 0) { q1 = mean[0].map(v => Math.min(15, Math.round(v / 17))); q2 = mean[1].map(v => Math.min(15, Math.round(v / 17))); c1 = q1.map(x4); c2 = q2.map(x4); }
+      else {
+        q1 = mean[0].map(v => Math.min(31, Math.round(v * 31 / 255))); q2 = mean[1].map(v => Math.min(31, Math.round(v * 31 / 255)));
+        q2 = q2.map((v, i) => Math.max(q1[i] - 4, Math.min(q1[i] + 3, v)));
+        c1 = q1.map(x5); c2 = q2.map(x5);
+      }
+      let tot = 0; const sels = new Array(16), cws = [0, 0];
+      [c1, c2].forEach((c, gi) => {
+        let bt = 1e18, bsel = null, bcw = 0;
+        for (let t = 0; t < 8; t++) {
+          const m = [MOD[t][0], MOD[t][1], -MOD[t][0], -MOD[t][1]]; let e = 0; const s = [];
+          for (const p of grp[gi]) {
+            let be = 1e18, bs = 0;
+            for (let k = 0; k < 4; k++) { const dr = px[p * 3] - clamp8(c[0] + m[k]), dg = px[p * 3 + 1] - clamp8(c[1] + m[k]), db = px[p * 3 + 2] - clamp8(c[2] + m[k]), ee = dr * dr + dg * dg + db * db; if (ee < be) { be = ee; bs = k; } }
+            e += be; s.push(bs);
+          }
+          if (e < bt) { bt = e; bsel = s; bcw = t; }
+        }
+        tot += bt; cws[gi] = bcw; grp[gi].forEach((p, i) => { sels[p] = bsel[i]; });
+      });
+      if (!best || tot < best.tot) best = { tot, flip, mode, q1, q2, cws: cws.slice(), sels: sels.slice() };
+    }
+  }
+  const { flip, mode, q1, q2, cws, sels } = best;
+  if (mode === 0) { out[o] = (q1[0] << 4) | q2[0]; out[o + 1] = (q1[1] << 4) | q2[1]; out[o + 2] = (q1[2] << 4) | q2[2]; out[o + 3] = (cws[0] << 5) | (cws[1] << 2) | flip; }
+  else { out[o] = (q1[0] << 3) | ((q2[0] - q1[0]) & 7); out[o + 1] = (q1[1] << 3) | ((q2[1] - q1[1]) & 7); out[o + 2] = (q1[2] << 3) | ((q2[2] - q1[2]) & 7); out[o + 3] = (cws[0] << 5) | (cws[1] << 2) | 2 | flip; }
+  let msb = 0, lsb = 0; for (let p = 0; p < 16; p++) { msb |= (sels[p] >> 1) << p; lsb |= (sels[p] & 1) << p; }
+  out[o + 4] = msb >> 8; out[o + 5] = msb & 255; out[o + 6] = lsb >> 8; out[o + 7] = lsb & 255;
+  return best.tot;
+}
+// al: 16 alfa (indeks p = x*4+y)
+function eacEncode(al, out, o) {
+  let mn = 255, mx = 0; for (let p = 0; p < 16; p++) { mn = Math.min(mn, al[p]); mx = Math.max(mx, al[p]); }
+  let best = null;
+  if (mn === mx) best = { base: mn, mul: 1, tb: 13, sels: new Array(16).fill(4), e: 0 }; // tabel 13 punya modifier 0 di indeks 4
+  else {
+    const mid = (mn + mx) >> 1;
+    for (let tb = 0; tb < 16; tb++) for (let mul = 1; mul < 16; mul++) {
+      const t = EAC[tb];
+      for (let base = Math.max(0, mid - 24); base <= Math.min(255, mid + 24); base += 2) {
+        let e = 0; const s = [];
+        for (let p = 0; p < 16 && (!best || e < best.e); p++) { let be = 1e9, bs = 0; for (let k = 0; k < 8; k++) { const d = al[p] - clamp8(base + t[k] * mul); if (d * d < be) { be = d * d; bs = k; } } e += be; s.push(bs); }
+        if (s.length === 16 && (!best || e < best.e)) best = { base, mul, tb, sels: s, e };
+      }
+    }
+  }
+  out[o] = best.base; out[o + 1] = (best.mul << 4) | best.tb;
+  let bits = 0n; for (let p = 0; p < 16; p++) bits |= BigInt(best.sels[p]) << BigInt(45 - 3 * p);
+  for (let i = 0; i < 6; i++) out[o + 2 + i] = Number((bits >> BigInt(40 - 8 * i)) & 255n);
+  return best.e;
+}
+// blok 4x4 RGBA (row-major 16*4, baris atas dulu pada citra yang SUDAH dibalik ke susunan Unity) -> 16 byte
+A.encodeETC2Block = function (rgba, out, o) {
+  const px = new Uint8Array(48), al = new Uint8Array(16);
+  for (let p = 0; p < 16; p++) { const x = p >> 2, y = p & 3, k = (y * 4 + x) * 4; px[p * 3] = rgba[k]; px[p * 3 + 1] = rgba[k + 1]; px[p * 3 + 2] = rgba[k + 2]; al[p] = rgba[k + 3]; }
+  eacEncode(al, out, o); etcRGBEncode(px, out, o + 8);
+};
+
+// ---------- ASTC 6x6, grid bobot 5x5, bobot 3-bit, endpoint 6-bit (CEM 8) ----------
+const WQ = [0, 9, 18, 27, 37, 46, 55, 64], BM = 243, BX = 6, GX = 5;
+const infill = (() => { // koefisien (1/16) tiap texel terhadap 25 bobot grid
+  const Ds = Math.floor((1024 + 3) / 5), tbl = [];
+  for (let t = 0; t < 6; t++) for (let s = 0; s < 6; s++) {
+    const gs = (Ds * s * (GX - 1) + 32) >> 6, gt = (Ds * t * (GX - 1) + 32) >> 6, js = gs >> 4, fs = gs & 15, jt = gt >> 4, ft = gt & 15;
+    const w11 = (fs * ft + 8) >> 4, w10 = ft - w11, w01 = fs - w11, w00 = 16 - fs - ft + w11, v0 = js + jt * GX;
+    const cl = v => Math.min(24, v); tbl.push({ v0: cl(v0), i01: cl(v0 + 1), i10: cl(v0 + GX), i11: cl(v0 + GX + 1), w00, w01, w10, w11 });
+  }
+  return tbl;
+})();
+function astcWeights(wq) { return infill.map(f => (wq[f.v0] * f.w00 + wq[f.i01] * f.w01 + wq[f.i10] * f.w10 + wq[f.i11] * f.w11 + 8) >> 4); }
+const ep6 = q => (q << 2) | (q >> 4);
+function astcDecodeBlock(b, o, out) { // out: 36*4 RGBA (baris-atas dulu)
+  let bits = 0n; for (let i = 15; i >= 0; i--) bits = (bits << 8n) | BigInt(b[o + i]);
+  const get = (s, n) => Number((bits >> BigInt(s)) & ((1n << BigInt(n)) - 1n));
+  if (get(0, 11) !== BM || get(11, 2) !== 0 || get(13, 4) !== 8) throw new Error('blok ASTC bukan format yang didukung');
+  const v = []; for (let i = 0; i < 6; i++) v.push(ep6(get(17 + 6 * i, 6)));
+  const e0 = [v[0], v[2], v[4]], e1 = [v[1], v[3], v[5]];
+  const wq = []; for (let j = 0; j < 25; j++) { let w = 0; for (let k = 0; k < 3; k++) w |= get(127 - (3 * j + k), 1) << k; wq.push(WQ[w]); }
+  const W = astcWeights(wq);
+  for (let i = 0; i < 36; i++) for (let c = 0; c < 3; c++) out[i * 4 + c] = (((e0[c] * 257) * (64 - W[i]) + (e1[c] * 257) * W[i] + 32) >> 6) >> 8, out[i * 4 + 3] = 255;
+}
+function solve(Mat, rhs, n) { // Gauss, Mat n x n
+  const a = Mat.map((r, i) => r.concat([rhs[i]]));
+  for (let i = 0; i < n; i++) {
+    let p = i; for (let r = i + 1; r < n; r++) if (Math.abs(a[r][i]) > Math.abs(a[p][i])) p = r;
+    [a[i], a[p]] = [a[p], a[i]]; const d = a[i][i] || 1e-9;
+    for (let j = i; j <= n; j++) a[i][j] /= d;
+    for (let r = 0; r < n; r++) if (r !== i) { const f = a[r][i]; if (f) for (let j = i; j <= n; j++) a[r][j] -= f * a[i][j]; }
+  }
+  return a.map(r => r[n]);
+}
+// rgba: 36*4 (baris atas dulu), hasil 16 byte
+A.encodeASTC6Block = function (rgba, out, o) {
+  const px = []; for (let i = 0; i < 36; i++) px.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
+  const mean = [0, 0, 0]; px.forEach(p => { for (let c = 0; c < 3; c++) mean[c] += p[c] / 36; });
+  // sumbu utama (power iteration)
+  const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]; px.forEach(p => { for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) cov[i][j] += (p[i] - mean[i]) * (p[j] - mean[j]); });
+  let ax = [0.57, 0.58, 0.58]; for (let it = 0; it < 12; it++) { const n = [0, 1, 2].map(i => cov[i][0] * ax[0] + cov[i][1] * ax[1] + cov[i][2] * ax[2]); const l = Math.hypot(n[0], n[1], n[2]); if (l < 1e-6) break; ax = n.map(v => v / l); }
+  let tmin = 1e9, tmax = -1e9; px.forEach(p => { const t = (p[0] - mean[0]) * ax[0] + (p[1] - mean[1]) * ax[1] + (p[2] - mean[2]) * ax[2]; tmin = Math.min(tmin, t); tmax = Math.max(tmax, t); });
+  let E0 = [0, 1, 2].map(c => mean[c] + ax[c] * tmin), E1 = [0, 1, 2].map(c => mean[c] + ax[c] * tmax);
+  let bestErr = 1e18, best = null;
+  const quant = e => e.map(v => Math.max(0, Math.min(63, Math.round(v * 63 / 255))));
+  for (let iter = 0; iter < 4; iter++) {
+    const q0 = quant(E0), q1 = quant(E1), u0 = q0.map(ep6), u1 = q1.map(ep6);
+    // bobot ideal tiap texel (0..64)
+    const d = [0, 1, 2].map(c => u1[c] - u0[c]), dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] || 1;
+    const t = px.map(p => Math.max(0, Math.min(1, ((p[0] - u0[0]) * d[0] + (p[1] - u0[1]) * d[1] + (p[2] - u0[2]) * d[2]) / dd)) * 64);
+    // kuadrat terkecil untuk 25 bobot grid
+    const M = Array.from({ length: 25 }, () => new Array(25).fill(0)), r = new Array(25).fill(0);
+    infill.forEach((f, i) => { const idx = [f.v0, f.i01, f.i10, f.i11], co = [f.w00 / 16, f.w01 / 16, f.w10 / 16, f.w11 / 16]; for (let a = 0; a < 4; a++) { r[idx[a]] += co[a] * t[i]; for (let b = 0; b < 4; b++) M[idx[a]][idx[b]] += co[a] * co[b]; } });
+    for (let k = 0; k < 25; k++) M[k][k] += 1e-3;
+    const g = solve(M, r, 25);
+    const wi = g.map(v => { let bi = 0, bd = 1e9; for (let k = 0; k < 8; k++) { const dd2 = Math.abs(v - WQ[k]); if (dd2 < bd) { bd = dd2; bi = k; } } return bi; });
+    const errOf = (wiX, a0, a1) => { const W = astcWeights(wiX.map(k => WQ[k])); let e = 0; for (let i = 0; i < 36; i++) for (let c = 0; c < 3; c++) { const col = (((a0[c] * 257) * (64 - W[i]) + (a1[c] * 257) * W[i] + 32) >> 6) >> 8, df = px[i][c] - col; e += df * df; } return e; };
+    // perbaikan koordinat sederhana pada bobot grid
+    let cur = errOf(wi, u0, u1);
+    for (let pass = 0; pass < 2; pass++) for (let k = 0; k < 25; k++) for (const dl of [-1, 1]) { const nv = wi[k] + dl; if (nv < 0 || nv > 7) continue; const old = wi[k]; wi[k] = nv; const e = errOf(wi, u0, u1); if (e < cur) cur = e; else wi[k] = old; }
+    if (cur < bestErr) { bestErr = cur; best = { q0, q1, wi: wi.slice() }; }
+    // endpoint baru dari bobot aktual (kuadrat terkecil per kanal)
+    const W = astcWeights(best.wi.map(k => WQ[k])).map(v => v / 64);
+    let sa = 0, sb = 0, sc = 0; W.forEach(w => { sa += (1 - w) * (1 - w); sb += (1 - w) * w; sc += w * w; });
+    const det = sa * sc - sb * sb; if (Math.abs(det) < 1e-6) break;
+    const n0 = [0, 0, 0], n1 = [0, 0, 0];
+    for (let c = 0; c < 3; c++) { let ra = 0, rb = 0; px.forEach((p, i) => { ra += p[c] * (1 - W[i]); rb += p[c] * W[i]; }); n0[c] = (ra * sc - rb * sb) / det; n1[c] = (sa * rb - sb * ra) / det; }
+    E0 = n0; E1 = n1;
+  }
+  let { q0, q1, wi } = best;
+  const s0 = q0.reduce((a, b) => a + ep6(b), 0), s1 = q1.reduce((a, b) => a + ep6(b), 0);
+  if (s1 < s0) { [q0, q1] = [q1, q0]; wi = wi.map(k => 7 - k); }
+  let bits = 0n; const put = (s, n, v) => { bits |= BigInt(v) << BigInt(s); };
+  put(0, 11, BM); put(11, 2, 0); put(13, 4, 8);
+  const vals = [q0[0], q1[0], q0[1], q1[1], q0[2], q1[2]]; vals.forEach((v, i) => put(17 + 6 * i, 6, v));
+  wi.forEach((w, j) => { for (let k = 0; k < 3; k++) if ((w >> k) & 1) bits |= 1n << BigInt(127 - (3 * j + k)); });
+  for (let i = 0; i < 16; i++) out[o + i] = Number((bits >> BigInt(8 * i)) & 255n);
+  return bestErr;
+};
+A._astcDecodeBlock = astcDecodeBlock;
+})(TA);
+
+// ===== Atlas: cari tekstur, rencana patch blok, rakit ulang bundle =====
+(function(TA){
+'use strict';
+const A = TA.Atlas, R = TA._R, W = TA._W;
+const FORMATS = { 47: { name: 'ETC2 RGBA8', bs: 4, alpha: true, bytes: 16, kind: 'etc2' }, 45: { name: 'ETC2 RGB', bs: 4, alpha: false, bytes: 8, kind: 'etc2' }, 50: { name: 'ASTC RGB 6x6', bs: 6, alpha: false, bytes: 16, kind: 'astc' }, 56: { name: 'ASTC RGBA 6x6', bs: 6, alpha: true, bytes: 16, kind: 'astc' } };
+A.FORMATS = FORMATS;
+
+function sfMeta(b, node) {
+  const h = TA.readRange(b, node.offset, node.offset + 64), ms = new DataView(h.buffer, h.byteOffset).getUint32(20, false);
+  return TA.parseSF(TA.readRange(b, node.offset, node.offset + 48 + ms + 16));
+}
+function fieldOffset(root, u8, name, le) {
+  const r = new R(u8, le);
+  for (const c of root.children) { if (c.name === name) return r.p; TA.readVal(c, r); }
+  return -1;
+}
+// daftar Texture2D di bundle (tanpa membaca data gambar ke memori lebih dari perlu)
+A.listTextures = function (buf) {
+  const b = TA.parseBundle(buf), out = [];
+  b.nodes.forEach((node, ni) => {
+    if (node.flags & 0x1 && false) return;
+    let sf; try { sf = sfMeta(b, node); } catch (e) { return; }
+    for (const o of sf.objects) {
+      const t = sf.types[o.typeIdx]; if (t.classId !== 28) continue;
+      const start = node.offset + sf.dataOffset + o.byteStart, raw = TA.readRange(b, start, start + o.byteSize), le = sf.endian === 0;
+      const v = TA.readVal(t.root, new R(raw, le)), fo = fieldOffset(t.root, raw, 'image data', le);
+      const tex = { nodeIdx: ni, pathId: o.pathId, name: v.m_Name, w: v.m_Width, h: v.m_Height, format: v.m_TextureFormat, mips: v.m_MipCount, size: v['image data'].length, streamed: !!(v.m_StreamData && v.m_StreamData.size), dataAbs: start + fo + 4 };
+      out.push(tex);
+    }
+  });
+  return { b, textures: out };
+};
+A.readTexture = (b, tex) => TA.readRange(b, tex.dataAbs, tex.dataAbs + tex.size);
+A.decode = function (tex, raw) {
+  const f = FORMATS[tex.format];
+  if (!f || f.kind !== 'etc2') throw new Error('Format tekstur ' + (f ? f.name : tex.format) + ' belum bisa dibuka. Ambil atlas dari file Android.track (ETC2).');
+  if (tex.w % 4 || tex.h % 4) throw new Error('Ukuran tekstur bukan kelipatan 4');
+  return A.decodeETC2(raw, tex.w, tex.h, f.alpha);
+};
+// bandingkan citra baru dengan referensi (RGBA baris-atas-dulu) dan encode blok yang berubah
+// kembalikan {edits:[{abs,bytes}], changed, total, partialAlpha}
+A.plan = async function (tex, raw, ref, nw, progress) {
+  const f = FORMATS[tex.format]; if (!f) throw new Error('Format tekstur ' + tex.format + ' tidak didukung');
+  const bs = f.bs, w = tex.w, h = tex.h;
+  if (w % bs || h % bs) throw new Error('Ukuran tekstur tidak cocok dengan blok ' + bs + 'x' + bs);
+  const bw = w / bs, bh = h / bs, edits = [], blk = new Uint8Array(bs * bs * 4), out = new Uint8Array(16);
+  let changed = 0, partialAlpha = 0, tick = 0;
+  for (let by = 0; by < bh; by++) {
+    for (let bx = 0; bx < bw; bx++) {
+      let diff = false;
+      for (let r = 0; r < bs && !diff; r++) {
+        const yt = h - 1 - (by * bs + r), base = (yt * w + bx * bs) * 4;
+        for (let c = 0; c < bs && !diff; c++) {
+          const k = base + c * 4, a = Math.min(ref[k + 3], nw[k + 3]), t = a < 255 ? 6 : 2;
+          if (Math.abs(ref[k + 3] - nw[k + 3]) > 2 || Math.abs(ref[k] - nw[k]) > t || Math.abs(ref[k + 1] - nw[k + 1]) > t || Math.abs(ref[k + 2] - nw[k + 2]) > t) diff = true;
+        }
+      }
+      if (!diff) continue;
+      changed++;
+      for (let r = 0; r < bs; r++) { const yt = h - 1 - (by * bs + r), base = (yt * w + bx * bs) * 4; blk.set(nw.subarray(base, base + bs * 4), r * bs * 4); }
+      const o = (by * bw + bx) * f.bytes;
+      if (f.kind === 'etc2') {
+        if (!f.alpha) for (let i = 0; i < 16; i++) blk[i * 4 + 3] = 255;
+        A.encodeETC2Block(blk, out, 0); edits.push({ abs: tex.dataAbs + o + (f.alpha ? 0 : 0), bytes: out.slice(f.alpha ? 0 : 8, 16) });
+      } else {
+        let pa = false; for (let i = 0; i < 36; i++) if (blk[i * 4 + 3] < 255) pa = true; if (pa) partialAlpha++;
+        A.encodeASTC6Block(blk, out, 0); edits.push({ abs: tex.dataAbs + o, bytes: out.slice(0, 16) });
+      }
+      if (progress && (++tick % 400) === 0) { progress(changed); await new Promise(r => setTimeout(r, 0)); }
+    }
+  }
+  return { edits, changed, total: bw * bh, partialAlpha };
+};
+
+// ganti byte pada aliran tak terkompresi; hanya blok yang tersentuh dikompres ulang
+A.rebuildBlocks = function (b, edits) {
+  const BLOCK = TA.BLOCK, touched = new Map();
+  for (const e of edits) {
+    let p = e.abs, off = 0;
+    while (off < e.bytes.length) {
+      const k = Math.floor(p / BLOCK); if (k >= b.blocks.length) throw new Error('Edit di luar data');
+      const bl = b.blocks[k], within = p - bl.uoff, n = Math.min(e.bytes.length - off, bl.us - within);
+      if (!touched.has(k)) touched.set(k, TA.readRange(b, bl.uoff, bl.uoff + bl.us));
+      touched.get(k).set(e.bytes.subarray(off, off + n), within); p += n; off += n;
+    }
+  }
+  const newInfo = b.blocks.map(x => ({ us: x.us, cs: x.cs, fl: x.fl })), comp = new Map();
+  for (const [k, data] of touched) {
+    const c = TA.lz4Compress(data);
+    if (c.length < data.length) { comp.set(k, c); newInfo[k] = { us: data.length, cs: c.length, fl: 2 }; } else { comp.set(k, data); newInfo[k] = { us: data.length, cs: data.length, fl: 0 }; }
+  }
+  const iw = new W(false); iw.bytes(new Uint8Array(16)); iw.i32(newInfo.length);
+  for (const x of newInfo) { iw.u32(x.us); iw.u32(x.cs); iw.i16(x.fl); }
+  iw.i32(b.nodes.length); for (const n of b.nodes) { iw.i64(n.offset); iw.i64(n.size); iw.u32(n.flags); iw.cstr(n.name); }
+  const info = iw.out(), cinfo = TA.lz4Compress(info), atEnd = (b.flags & 0x80) !== 0, flags = (b.flags & ~0x3f) | 2;
+  const hw = new W(false); hw.cstr('UnityFS'); hw.u32(b.version); hw.cstr(b.ver1); hw.cstr(b.ver2);
+  const sizePos = hw.p; hw.i64(0); hw.u32(cinfo.length); hw.u32(info.length); hw.u32(flags);
+  if (b.version >= 7) hw.align(16);
+  if (!atEnd) { hw.bytes(cinfo); if (flags & 0x200) hw.align(16); }
+  const parts = []; let dataLen = 0;
+  b.blocks.forEach((bl, k) => { const d = comp.has(k) ? comp.get(k) : b.buf.subarray(b.dataStart + bl.coff, b.dataStart + bl.coff + bl.cs); parts.push(d); dataLen += d.length; });
+  const total = hw.p + dataLen + (atEnd ? cinfo.length : 0);
+  hw.dv.setBigInt64(sizePos, BigInt(total), false);
+  for (const d of parts) hw.bytes(d);
+  if (atEnd) hw.bytes(cinfo);
+  return hw.out();
+};
+})(TA);
+
+// ===== Editor atlas (UI) =====
+(function(TA){
+'use strict';
+const A = TA.Atlas;
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tick = () => new Promise(r => setTimeout(r, 30));
+
+function open(opts) {
+  if (document.getElementById('taat')) return;
+  const ov = document.createElement('div'); ov.id = 'taat';
+  ov.innerHTML = `<div class="te-in">
+  <div class="te-bar"><b>Editor atlas (logo sponsor)</b><button class="sec te-x" id="at_x">Tutup</button></div>
+  <div id="at_load">
+    <p class="mut">Ambil gambar atlas dari bundle, ganti logo sponsor, lalu terapkan kembali. Hanya blok gambar yang berubah yang ditulis ulang. Atlas dibaca dari Android.track (format ETC2); iOS.track opsional dan ikut diperbarui.</p>
+    <div class="mut">Android.track${opts.base && opts.base.and ? ' (kosongkan untuk memakai hasil editor sebelumnya)' : ''}</div><input type="file" id="at_fa">
+    <div class="mut">iOS.track (opsional)${opts.base && opts.base.ios ? ' (kosongkan untuk memakai hasil sebelumnya)' : ''}</div><input type="file" id="at_fi">
+    <button id="at_go">Ambil atlas</button><div id="at_st" class="mut"></div>
+  </div>
+  <div id="at_main" style="display:none">
+    <div class="mut" id="at_info"></div>
+    <canvas id="at_cv"></canvas>
+    <div class="te-row"><button class="sec" id="at_pan">Geser</button><button class="sec" id="at_sel">Pilih area</button><button class="sec" id="at_fit">Peta penuh</button></div>
+    <div class="mut" id="at_hint"></div>
+    <div class="te-row"><div style="flex:1"><div class="mut">X</div><input type="number" id="at_x0" min="0" value="0"></div><div style="flex:1"><div class="mut">Y</div><input type="number" id="at_y0" min="0" value="0"></div><div style="flex:1"><div class="mut">Lebar</div><input type="number" id="at_w0" min="1" value="256"></div><div style="flex:1"><div class="mut">Tinggi</div><input type="number" id="at_h0" min="1" value="128"></div></div>
+    <h2>Tempel logo baru</h2>
+    <input type="file" id="at_logo" accept="image/*">
+    <div class="mut">Cara memasukkan ke area</div>
+    <select id="at_fm" style="width:100%;padding:11px;margin:5px 0;border:1px solid var(--bd);border-radius:8px;background:var(--card);color:var(--fg)"><option value="fit">Muat utuh (tidak dipotong)</option><option value="cover">Isi penuh (dipotong)</option><option value="stretch">Regangkan</option></select>
+    <label class="row"><input type="checkbox" id="at_tr">Latar transparan</label>
+    <div class="mut">Warna latar (jika tidak transparan)</div><input type="color" id="at_bg" value="#ffffff" style="height:44px;padding:2px">
+    <button id="at_paste">Tempel ke area</button><button class="sec" id="at_undo">Batalkan tempel terakhir</button>
+    <h2>Atau edit di aplikasi lain</h2>
+    <button class="sec" id="at_dl">Unduh atlas (PNG)</button>
+    <div class="mut">Pilih PNG hasil edit (ukuran harus sama)</div><input type="file" id="at_png" accept="image/png">
+    <button class="sec" id="at_reset">Kembalikan ke atlas asli</button>
+    <div id="at_val" class="mut"></div>
+    <button id="at_apply">Terapkan ke bundle</button><div id="at_out"></div>
+  </div></div>`;
+  document.body.appendChild(ov);
+  const $ = id => ov.querySelector('#' + id);
+  $('at_x').onclick = () => ov.remove();
+  const st = t => { $('at_st').textContent = t; };
+  const S = { b: null, tex: null, ref: null, work: null, wc: null, w: 0, h: 0, view: { k: 1, ox: 0, oy: 0 }, mode: 'pan', sel: { x: 0, y: 0, w: 256, h: 128 }, undo: [], files: {}, changedMsg: '' };
+  const cv = $('at_cv'); let cssW = 320, cssH = 360;
+
+  $('at_go').onclick = async () => {
+    const fa = $('at_fa').files[0] || (opts.base && opts.base.and), fi = $('at_fi').files[0] || (opts.base && opts.base.ios);
+    if (!fa) return st('Pilih file Android.track dulu.');
+    try {
+      st('Membaca file...'); await tick();
+      const bufA = new Uint8Array(await fa.arrayBuffer()); S.files = { and: bufA, ios: fi ? new Uint8Array(await fi.arrayBuffer()) : null };
+      st('Mencari tekstur...'); await tick();
+      const { b, textures } = A.listTextures(bufA);
+      const ok = textures.filter(t => !t.streamed && A.FORMATS[t.format] && A.FORMATS[t.format].kind === 'etc2' && t.w >= 256);
+      if (!ok.length) throw new Error('Tidak ada tekstur ETC2 di bundle Android ini. Teksturnya: ' + (textures.map(t => t.name + ' (format ' + t.format + (t.streamed ? ', eksternal' : '') + ')').join(', ') || 'tidak ada') + '.');
+      ok.sort((p, q) => q.w * q.h - p.w * p.h);
+      S.b = b; S.tex = ok[0]; S.w = S.tex.w; S.h = S.tex.h;
+      st('Membuka atlas ' + S.w + 'x' + S.h + '...'); await tick();
+      S.ref = A.decode(S.tex, A.readTexture(b, S.tex)); S.work = new Uint8ClampedArray(S.ref);
+      S.wc = document.createElement('canvas'); S.wc.width = S.w; S.wc.height = S.h; S.wc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(S.work), S.w, S.h), 0, 0);
+      $('at_load').style.display = 'none'; $('at_main').style.display = 'block';
+      $('at_info').textContent = `${S.tex.name} · ${S.w}x${S.h} · ${A.FORMATS[S.tex.format].name}` + (S.files.ios ? ' · iOS ikut diperbarui' : ' · tanpa iOS');
+      sizeCanvas(); fit(); setSel(S.sel); setMode('pan');
+    } catch (e) { st('Gagal: ' + e.message); }
+  };
+
+  // ---------- kanvas ----------
+  function sizeCanvas() { const dpr = window.devicePixelRatio || 1; cssW = cv.clientWidth || 320; cssH = cv.clientHeight || 360; cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr); }
+  function fit() { const k = Math.min(cssW / S.w, cssH / S.h) * 0.98; S.view = { k, ox: (cssW - S.w * k) / 2, oy: (cssH - S.h * k) / 2 }; draw(); }
+  const s2i = (sx, sy) => [(sx - S.view.ox) / S.view.k, (sy - S.view.oy) / S.view.k];
+  function draw() {
+    if (!S.wc) return;
+    const dpr = window.devicePixelRatio || 1, ctx = cv.getContext('2d'), v = S.view;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillStyle = '#0f1115'; ctx.fillRect(0, 0, cssW, cssH);
+    ctx.imageSmoothingEnabled = v.k < 3; ctx.drawImage(S.wc, v.ox, v.oy, S.w * v.k, S.h * v.k);
+    const s = S.sel; ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 2; ctx.strokeRect(v.ox + s.x * v.k, v.oy + s.y * v.k, s.w * v.k, s.h * v.k);
+  }
+  function setSel(s) {
+    s.x = Math.max(0, Math.min(S.w - 1, Math.round(s.x))); s.y = Math.max(0, Math.min(S.h - 1, Math.round(s.y)));
+    s.w = Math.max(1, Math.min(S.w - s.x, Math.round(s.w))); s.h = Math.max(1, Math.min(S.h - s.y, Math.round(s.h)));
+    S.sel = s; $('at_x0').value = s.x; $('at_y0').value = s.y; $('at_w0').value = s.w; $('at_h0').value = s.h; draw();
+  }
+  ['at_x0', 'at_y0', 'at_w0', 'at_h0'].forEach(id => $(id).onchange = () => setSel({ x: +$('at_x0').value, y: +$('at_y0').value, w: +$('at_w0').value, h: +$('at_h0').value }));
+  function setMode(m) {
+    S.mode = m; $('at_pan').style.outline = m === 'pan' ? '2px solid var(--acc)' : 'none'; $('at_sel').style.outline = m === 'sel' ? '2px solid var(--acc)' : 'none';
+    $('at_hint').textContent = m === 'pan' ? 'Geser dengan satu jari, cubit untuk memperbesar. Pilih "Pilih area" lalu seret untuk menandai tempat logo.' : 'Seret di atlas untuk menandai area logo yang akan diganti, atau isi angka di bawah.';
+  }
+  $('at_pan').onclick = () => setMode('pan'); $('at_sel').onclick = () => setMode('sel'); $('at_fit').onclick = fit;
+  const ptr = new Map(); let drag = null;
+  cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); ptr.set(e.pointerId, { x: e.offsetX, y: e.offsetY }); if (ptr.size === 1 && S.mode === 'sel') { const [ix, iy] = s2i(e.offsetX, e.offsetY); drag = { x0: ix, y0: iy }; } else drag = null; });
+  cv.addEventListener('pointermove', e => {
+    const p = ptr.get(e.pointerId); if (!p) return; const nx = e.offsetX, ny = e.offsetY, v = S.view;
+    if (ptr.size === 1) {
+      if (S.mode === 'sel' && drag) { const [ix, iy] = s2i(nx, ny); setSel({ x: Math.min(drag.x0, ix), y: Math.min(drag.y0, iy), w: Math.abs(ix - drag.x0), h: Math.abs(iy - drag.y0) }); }
+      else { v.ox += nx - p.x; v.oy += ny - p.y; }
+    } else if (ptr.size === 2) {
+      drag = null; const o = [...ptr.entries()].find(([id]) => id !== e.pointerId)[1], pd = Math.hypot(p.x - o.x, p.y - o.y) || 1, nd = Math.hypot(nx - o.x, ny - o.y), s = nd / pd;
+      const pm = { x: (p.x + o.x) / 2, y: (p.y + o.y) / 2 }, nm = { x: (nx + o.x) / 2, y: (ny + o.y) / 2 }, wx = (pm.x - v.ox) / v.k, wy = (pm.y - v.oy) / v.k;
+      v.k = Math.min(40, Math.max(0.02, v.k * s)); v.ox = nm.x - wx * v.k; v.oy = nm.y - wy * v.k;
+    }
+    p.x = nx; p.y = ny; draw();
+  });
+  const up = e => { ptr.delete(e.pointerId); drag = null; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', e => { e.preventDefault(); const v = S.view, s = e.deltaY < 0 ? 1.25 : 0.8, wx = (e.offsetX - v.ox) / v.k, wy = (e.offsetY - v.oy) / v.k; v.k = Math.min(40, Math.max(0.02, v.k * s)); v.ox = e.offsetX - wx * v.k; v.oy = e.offsetY - wy * v.k; draw(); }, { passive: false });
+  window.addEventListener('resize', () => { if (S.wc) { sizeCanvas(); draw(); } });
+
+  // ---------- pengeditan ----------
+  const putRegion = (x, y, w, h, data) => { for (let r = 0; r < h; r++) S.work.set(data.subarray(r * w * 4, (r + 1) * w * 4), ((y + r) * S.w + x) * 4); S.wc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(data), w, h), x, y); };
+  const getRegion = (x, y, w, h) => { const d = new Uint8ClampedArray(w * h * 4); for (let r = 0; r < h; r++) d.set(S.work.subarray(((y + r) * S.w + x) * 4, ((y + r) * S.w + x + w) * 4), r * w * 4); return d; };
+  $('at_paste').onclick = async () => {
+    const out = $('at_out'); out.innerHTML = '';
+    try {
+      const f = $('at_logo').files[0]; if (!f) throw new Error('Pilih gambar logo dulu.');
+      const bmp = await createImageBitmap(f), s = S.sel, rw = s.w, rh = s.h;
+      const tc = document.createElement('canvas'); tc.width = rw; tc.height = rh; const tx = tc.getContext('2d');
+      if (!$('at_tr').checked) { tx.fillStyle = $('at_bg').value; tx.fillRect(0, 0, rw, rh); }
+      const fm = $('at_fm').value; let dw = rw, dh = rh;
+      if (fm === 'fit') { const k = Math.min(rw / bmp.width, rh / bmp.height); dw = bmp.width * k; dh = bmp.height * k; }
+      else if (fm === 'cover') { const k = Math.max(rw / bmp.width, rh / bmp.height); dw = bmp.width * k; dh = bmp.height * k; }
+      tx.imageSmoothingEnabled = true; tx.imageSmoothingQuality = 'high'; tx.drawImage(bmp, (rw - dw) / 2, (rh - dh) / 2, dw, dh);
+      S.undo.push({ x: s.x, y: s.y, w: rw, h: rh, data: getRegion(s.x, s.y, rw, rh) }); if (S.undo.length > 10) S.undo.shift();
+      putRegion(s.x, s.y, rw, rh, tx.getImageData(0, 0, rw, rh).data); draw(); summary();
+    } catch (e) { out.innerHTML = `<div class="mut" style="color:var(--err)">Gagal: ${esc(e.message)}</div>`; }
+  };
+  $('at_undo').onclick = () => { const u = S.undo.pop(); if (!u) return; putRegion(u.x, u.y, u.w, u.h, u.data); draw(); summary(); };
+  $('at_reset').onclick = () => { S.work = new Uint8ClampedArray(S.ref); S.undo = []; S.wc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(S.work), S.w, S.h), 0, 0); draw(); summary(); };
+  $('at_dl').onclick = () => { S.wc.toBlob(bl => { const a = document.createElement('a'); a.href = URL.createObjectURL(bl); a.download = 'atlas.png'; document.body.appendChild(a); a.click(); a.remove(); }, 'image/png'); };
+  $('at_png').onchange = async e => {
+    const out = $('at_out'); out.innerHTML = '';
+    try {
+      const f = e.target.files[0]; if (!f) return;
+      const bmp = await createImageBitmap(f, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+      if (bmp.width !== S.w || bmp.height !== S.h) throw new Error(`Ukuran PNG ${bmp.width}x${bmp.height} harus sama dengan atlas ${S.w}x${S.h}.`);
+      const tc = document.createElement('canvas'); tc.width = S.w; tc.height = S.h; const tx = tc.getContext('2d'); tx.drawImage(bmp, 0, 0);
+      const d = tx.getImageData(0, 0, S.w, S.h).data, ref = S.ref, nw = new Uint8ClampedArray(ref);
+      for (let i = 0; i < d.length; i += 4) { // pertahankan piksel asli bila selisih hanya pembulatan kanvas
+        const a = Math.min(ref[i + 3], d[i + 3]), t = a < 255 ? 6 : 2;
+        if (Math.abs(ref[i + 3] - d[i + 3]) > 2 || Math.abs(ref[i] - d[i]) > t || Math.abs(ref[i + 1] - d[i + 1]) > t || Math.abs(ref[i + 2] - d[i + 2]) > t) { nw[i] = d[i]; nw[i + 1] = d[i + 1]; nw[i + 2] = d[i + 2]; nw[i + 3] = d[i + 3]; }
+      }
+      S.undo.push({ x: 0, y: 0, w: S.w, h: S.h, data: new Uint8ClampedArray(S.work) }); if (S.undo.length > 3) S.undo.shift();
+      S.work = nw; S.wc.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(nw), S.w, S.h), 0, 0); draw(); summary();
+    } catch (err) { out.innerHTML = `<div class="mut" style="color:var(--err)">Gagal: ${esc(err.message)}</div>`; }
+    e.target.value = '';
+  };
+  function countChanged() {
+    const bs = A.FORMATS[S.tex.format].bs, w = S.w, h = S.h; let n = 0;
+    for (let by = 0; by < h / bs; by++) for (let bx = 0; bx < w / bs; bx++) {
+      let d = false;
+      for (let r = 0; r < bs && !d; r++) { const base = ((h - 1 - (by * bs + r)) * w + bx * bs) * 4; for (let c = 0; c < bs && !d; c++) { const k = base + c * 4, a = Math.min(S.ref[k + 3], S.work[k + 3]), t = a < 255 ? 6 : 2; if (Math.abs(S.ref[k + 3] - S.work[k + 3]) > 2 || Math.abs(S.ref[k] - S.work[k]) > t || Math.abs(S.ref[k + 1] - S.work[k + 1]) > t || Math.abs(S.ref[k + 2] - S.work[k + 2]) > t) d = true; } }
+      if (d) n++;
+    }
+    return n;
+  }
+  function summary() { const n = countChanged(), tot = (S.w / 4) * (S.h / 4); $('at_val').textContent = n ? `${n} blok gambar akan diperbarui (${(100 * n / tot).toFixed(2)}% atlas).` : 'Belum ada perubahan.'; $('at_apply').disabled = !n; }
+
+  // ---------- terapkan ----------
+  $('at_apply').onclick = async () => {
+    const out = $('at_out'); out.innerHTML = '<div class="mut">Memproses...</div>'; $('at_apply').disabled = true; await tick();
+    try {
+      const res = {}, lines = []; let changedMax = 0;
+      for (const [key, label, fname] of [['and', 'Android', 'Android.track'], ['ios', 'iOS', 'iOS.track']]) {
+        if (!S.files[key]) continue;
+        const { b, textures } = A.listTextures(S.files[key]);
+        const tex = textures.find(t => t.name === S.tex.name && t.w === S.w && t.h === S.h && !t.streamed);
+        if (!tex) throw new Error(label + ': tekstur ' + S.tex.name + ' tidak ditemukan');
+        if (!A.FORMATS[tex.format]) throw new Error(label + ': format tekstur ' + tex.format + ' belum didukung');
+        const raw = A.readTexture(b, tex);
+        const plan = await A.plan(tex, raw, S.ref, S.work, n => { out.innerHTML = `<div class="mut">${label}: menyandikan blok ${n}...</div>`; });
+        changedMax = Math.max(changedMax, plan.changed);
+        const bytes = A.rebuildBlocks(b, plan.edits);
+        const chk = A.listTextures(new Uint8Array(bytes)).textures.find(t => t.name === tex.name);
+        if (!chk || chk.size !== tex.size) throw new Error(label + ': hasil tidak lolos pemeriksaan');
+        const blob = new Blob([bytes], { type: 'application/octet-stream' }), mb = bytes.length / 1048576; res[key] = blob;
+        lines.push(`<div class="card zone"><b>${label}: ${mb.toFixed(2)} MB, ${plan.changed} blok</b>${opts.limitMB && mb > opts.limitMB ? `<div class="mut" style="color:var(--err)">Melebihi batas ${opts.limitMB} MB, upload akan ditolak.</div>` : ''}${plan.partialAlpha ? `<div class="mut">${plan.partialAlpha} blok punya transparansi sebagian; di iOS transparansi blok itu hilang.</div>` : ''}<a href="${URL.createObjectURL(blob)}" download="${fname}"><div class="btn">Unduh ${fname} (atlas baru)</div></a></div>`);
+      }
+      out.innerHTML = lines.join('') + '<div class="mut">Sudah disiapkan untuk upload. Tutup editor, lalu ketuk "Upload bundle" di layar map.</div>';
+      opts.onDone && opts.onDone({ and: res.and || null, ios: res.ios || null, changed: changedMax });
+    } catch (e) { out.innerHTML = `<div class="mut" style="color:var(--err)">Gagal: ${esc(e.message)}</div>`; }
+    $('at_apply').disabled = false;
+  };
+}
+window.TAAtlas = { open };
 })(TA);
 
 </script>
