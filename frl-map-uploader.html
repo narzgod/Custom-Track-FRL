@@ -621,7 +621,7 @@ function rebuildBundle(b, idx, newBytes) {
   if (atEnd) hw.bytes(cinfo);
   return hw.out();
 }
-TA.rebuildBundle = rebuildBundle;
+TA.rebuildBundle = rebuildBundle; TA.lz4Compress = lz4Compress;
 TA._R = R; TA._W = W; TA._td = td; TA._te = te;
 })(TA);
 
@@ -765,79 +765,51 @@ function hash16(seed) { const o = new Uint8Array(16); let h = 2166136261 >>> 0; 
 function quatYaw(fx, fz) { const th = Math.atan2(fx, fz); return { x: 0, y: Math.sin(th / 2), z: 0, w: Math.cos(th / 2) }; }
 function writeObjBytes(root, val, le) { const w = new W(le); TA.writeVal(root, val, w); return w.out(); }
 
-// cfg: { sameStartFinish, enableSectors, gates:[{x,y,z,fx,fz,width,height,sectorEnd}] }
-function patchBundle(buf, cfg) {
-  const b = TA.parseBundle(buf), idx = b.nodes.length - 1, node = b.nodes[idx];
-  const scene = TA.readRange(b, node.offset, node.offset + node.size);
-  const sf = TA.parseSF(scene), le = sf.endian === 0;
-  if (cfg.gates.length < 2) throw new Error('Minimal 2 gerbang');
-  // cari RaceManager
-  const rms = sf.objects.filter(o => { const t = sf.types[o.typeIdx]; return t.classId === 114 && t.root.children.some(c => c.name === 'lapManager'); });
-  if (rms.length !== 1) throw new Error('RaceManager tidak ditemukan (atau lebih dari satu) di bundle ini.');
-  const rmObj = rms[0], rmType = sf.types[rmObj.typeIdx], rmVal = TA.readObj(sf, rmObj.pathId);
-  if (rmVal.lapManager.m_PathID !== 0) throw new Error('Map ini sudah punya Time Attack (LapManager). Penggantian belum didukung.');
-  // template tipe
-  const goType = sf.types.findIndex(t => t.classId === 1), trType = sf.types.findIndex(t => t.classId === 4);
-  const baseMB = sf.types.find(t => t.classId === 114 && t.root.children.length === 4);
-  if (goType < 0 || trType < 0 || !baseMB) throw new Error('Template tipe tidak lengkap');
-  // MonoScript type dari sharedAssets
-  const h = TA.readRange(b, 0, 64), ms = new DataView(h.buffer, h.byteOffset).getUint32(20, false);
-  const sa = TA.parseSF(TA.readRange(b, 0, 48 + ms + 16));
-  const msT = sa.types.find(t => t.classId === 115); if (!msT) throw new Error('Tipe MonoScript tidak ditemukan');
-  const msObj = sa.objects.find(o => sa.types[o.typeIdx].classId === 115);
-  const msVal = TA.readVal(msT.root, new R(TA.readRange(b, sa.dataOffset + msObj.byteStart, sa.dataOffset + msObj.byteStart + msObj.byteSize), true));
+function sceneIndex(b) { for (let i = 0; i < b.nodes.length; i++) { const n = b.nodes[i]; if ((n.flags & 4) && !/\.sharedAssets$/.test(n.name)) return i; } return b.nodes.length - 1; }
+function sharedIndex(b) { return b.nodes.findIndex(n => /\.sharedAssets$/.test(n.name)); }
+TA.sceneIndex = sceneIndex; TA.sharedIndex = sharedIndex;
 
-  // tipe baru
-  const newTypes = [];
-  const addType = t => { sf.types.length + newTypes.length; newTypes.push(t); return sf.types.length + newTypes.length - 1; };
-  const tMS = sf.types.findIndex(t => t.classId === 115) >= 0 ? sf.types.findIndex(t => t.classId === 115)
-    : addType({ classId: 115, stripped: 0, scriptIdx: -1, oldHash: msT.oldHash, root: msT.root, deps: [] });
-  const sIdxLM = sf.scripts.length, sIdxZ = sf.scripts.length + 1;
-  const tLM = addType({ classId: 114, stripped: 0, scriptIdx: sIdxLM, scriptId: hash16('LapManager'), oldHash: hash16('LapManagerH'), root: makeMBType(baseMB, ['sameStartFinish', 'enableSectors']), deps: [] });
-  const tZ = addType({ classId: 114, stripped: 0, scriptIdx: sIdxZ, scriptId: hash16('LapCheckZone'), oldHash: hash16('LapCheckZoneH'), root: makeMBType(baseMB, ['snapToGround', 'sectorEnd', 'defaultVisual']), deps: [] });
-  const typeOf = i => i < sf.types.length ? sf.types[i] : newTypes[i - sf.types.length];
+// Tulis ulang bundle dengan mengganti isi beberapa node (Map idx -> bytes). Seluruh aliran data dikompres ulang.
+function rebuildBundleNodes(b, repl) {
+  const parts = b.nodes.map((n, i) => repl.has(i) ? repl.get(i) : TA.readRange(b, n.offset, n.offset + n.size));
+  const stream = new Uint8Array(parts.reduce((a, x) => a + x.length, 0)), offs = []; let p = 0;
+  for (const x of parts) { offs.push(p); stream.set(x, p); p += x.length; }
+  const blocks = [], comp = [];
+  for (let o = 0; o < stream.length; o += BLOCK) {
+    const chunk = stream.subarray(o, Math.min(o + BLOCK, stream.length)), c = TA.lz4Compress ? TA.lz4Compress(chunk) : null;
+    if (c && c.length < chunk.length) { blocks.push({ us: chunk.length, cs: c.length, fl: 2 }); comp.push(c); }
+    else { blocks.push({ us: chunk.length, cs: chunk.length, fl: 0 }); comp.push(chunk); }
+  }
+  const iw = new W(false); iw.bytes(new Uint8Array(16));
+  iw.i32(blocks.length);
+  for (const nb of blocks) { iw.u32(nb.us); iw.u32(nb.cs); iw.i16(nb.fl); }
+  iw.i32(b.nodes.length);
+  b.nodes.forEach((n, i) => { iw.i64(offs[i]); iw.i64(parts[i].length); iw.u32(n.flags); iw.cstr(n.name); });
+  const info = iw.out(), cinfo = TA.lz4Compress(info);
+  const atEnd = (b.flags & 0x80) !== 0;
+  const flags = (b.flags & ~0x3f) | 2;
+  const hw = new W(false);
+  hw.cstr('UnityFS'); hw.u32(b.version); hw.cstr(b.ver1); hw.cstr(b.ver2);
+  const sizePos = hw.p; hw.i64(0); hw.u32(cinfo.length); hw.u32(info.length); hw.u32(flags);
+  if (b.version >= 7) hw.align(16);
+  if (!atEnd) { hw.bytes(cinfo); if (flags & 0x200) hw.align(16); }
+  const total = hw.p + comp.reduce((a, c) => a + c.length, 0) + (atEnd ? cinfo.length : 0);
+  hw.dv.setBigInt64(sizePos, BigInt(total), false);
+  for (const c of comp) hw.bytes(c);
+  if (atEnd) hw.bytes(cinfo);
+  return hw.out();
+}
 
-  // objek baru
-  let nid = Math.max(...sf.objects.map(o => o.pathId)) + 1;
-  const newObjs = []; // {pathId, typeIdx, bytes}
-  const add = (typeIdx, val) => { const pid = nid++; newObjs.push({ pathId: pid, typeIdx, bytes: writeObjBytes(typeOf(typeIdx).root, val, le) }); return pid; };
-  const pp = id => ({ m_FileID: 0, m_PathID: id });
-  const script = (name, hh) => { const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = cfg.ns || ''; v.m_AssemblyName = cfg.assembly || 'FRL.Race.LapGate'; const ks = Object.keys(v.m_PropertiesHash); ks.forEach((k, i) => { v.m_PropertiesHash[k] = hh[i]; }); v.m_ExecutionOrder = 0; return add(tMS, v); };
-  const sLM = script('LapManager', hash16('LapManagerH')), sZ = script('LapCheckZone', hash16('LapCheckZoneH'));
-  const nGate = cfg.gates.length;
-  // id berurutan: root GO, root TR, root MB lalu per gerbang GO,TR,MB
-  const base = nid, idLMGO = base, idLMTR = base + 1, idLMMB = base + 2;
-  const gate = i => ({ go: base + 3 + i * 3, tr: base + 4 + i * 3, mb: base + 5 + i * 3 });
-  const goVal = (name, comps) => ({ m_Component: comps.map(c => ({ component: pp(c) })), m_Layer: 0, m_Name: name, m_Tag: 0, m_IsActive: true });
-  const trVal = (pos, rot, sc, kids, father, goId) => ({ m_GameObject: pp(goId), m_LocalRotation: rot, m_LocalPosition: pos, m_LocalScale: sc, m_Children: kids.map(pp), m_Father: pp(father) });
-  const mbBase = (goId, scriptId) => ({ m_GameObject: pp(goId), m_Enabled: 1, m_Script: pp(scriptId), m_Name: '' });
-  const check = (id) => { if (nid !== id) throw new Error('urutan id tidak cocok'); };
-  check(idLMGO); add(goType, goVal('LapManager', [idLMTR, idLMMB]));
-  add(trType, trVal({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, { x: 1, y: 1, z: 1 }, cfg.gates.map((_, i) => gate(i).tr), 0, idLMGO));
-  add(tLM, { ...mbBase(idLMGO, sLM), sameStartFinish: cfg.sameStartFinish ? 1 : 0, enableSectors: cfg.enableSectors ? 1 : 0 });
-  cfg.gates.forEach((g, i) => {
-    const ids = gate(i), len = Math.hypot(g.fx, g.fz) || 1;
-    check(ids.go); add(goType, goVal(g.name || ('Gate_' + i), [ids.tr, ids.mb]));
-    add(trType, trVal({ x: g.x, y: g.y, z: g.z }, quatYaw(g.fx / len, g.fz / len), { x: g.width, y: g.height, z: 1 }, [], idLMTR, ids.go));
-    add(tZ, { ...mbBase(ids.go, sZ), snapToGround: 1, sectorEnd: (i > 0 && g.sectorEnd) ? 1 : 0, defaultVisual: cfg.defaultVisual ? 1 : 0 });
-  });
-
-  // RaceManager baru
-  rmVal.lapManager = pp(idLMMB);
-  const rmBytes = writeObjBytes(rmType.root, rmVal, le);
-  if (rmBytes.length !== rmObj.byteSize) throw new Error('Ukuran RaceManager berubah, dibatalkan');
-
-  // data region
-  const oldData = sf.u8.subarray(sf.dataOffset);
-  const dw = new W(le); dw.bytes(oldData);
-  const rmStart = rmObj.byteStart; dw.b.set(rmBytes, rmStart);
+// Susun ulang SerializedFile: tambah tipe / objek / entri script, dan ganti byte objek lama (ukuran harus sama).
+function buildSF(sf, o) {
+  const le = sf.endian === 0, newTypes = o.newTypes || [], newObjs = o.newObjs || [], newScripts = o.newScripts || [];
+  const dw = new W(le); dw.bytes(sf.u8.subarray(sf.dataOffset));
+  for (const [pid, bytes] of (o.replace || [])) { const ob = sf.byPath.get(pid); if (bytes.length !== ob.byteSize) throw new Error('Ukuran objek ' + pid + ' berubah, dibatalkan'); dw.b.set(bytes, ob.byteStart); }
   const newEntries = [];
-  for (const o of newObjs) { dw.align(8); newEntries.push({ pathId: o.pathId, byteStart: dw.p, byteSize: o.bytes.length, typeIdx: o.typeIdx }); dw.bytes(o.bytes); }
+  for (const x of newObjs) { dw.align(8); newEntries.push({ pathId: x.pathId, byteStart: dw.p, byteSize: x.bytes.length, typeIdx: x.typeIdx }); dw.bytes(x.bytes); }
   dw.align(8);
   const dataBytes = dw.out();
-
-  // metadata
-  const mw = new W(le); mw.bytes(new Uint8Array(48)); // header placeholder
+  const mw = new W(le); mw.bytes(new Uint8Array(48));
   mw.bytes(sf.u8.subarray(sf.metaStart, sf.typesStart));
   mw.i32(sf.types.length + newTypes.length);
   mw.bytes(sf.u8.subarray(sf.typesStart + 4, sf.typesEnd));
@@ -847,25 +819,105 @@ function patchBundle(buf, cfg) {
     mw.bytes(t.oldHash); mw.bytes(TA.dumpBlob(t.root)); mw.i32(0);
   }
   mw.i32(sf.objects.length + newEntries.length);
-  for (const o of sf.objects.concat(newEntries)) { mw.align(4); mw.i64(o.pathId); mw.i64(o.byteStart); mw.u32(o.byteSize); mw.i32(o.typeIdx); }
-  mw.i32(sf.scripts.length + 2);
-  for (const s of sf.scripts.concat([{ fileIdx: 0, id: sLM }, { fileIdx: 0, id: sZ }])) { mw.i32(s.fileIdx); mw.align(4); mw.i64(s.id); }
+  for (const x of sf.objects.concat(newEntries)) { mw.align(4); mw.i64(x.pathId); mw.i64(x.byteStart); mw.u32(x.byteSize); mw.i32(x.typeIdx); }
+  mw.i32(sf.scripts.length + newScripts.length);
+  for (const s2 of sf.scripts.concat(newScripts)) { mw.i32(s2.fileIdx); mw.align(4); mw.i64(s2.id); }
   mw.bytes(sf.u8.subarray(sf.restStart, sf.restEnd));
-  const metaLen = mw.p - 48;
-  const dataOffset = (48 + metaLen + 15) & ~15;
+  const metaLen = mw.p - 48, dataOffset = (48 + metaLen + 15) & ~15;
   mw.align(16);
   const total = dataOffset + dataBytes.length;
-  // header
   const hdr = new W(false); hdr.u32(0); hdr.u32(0); hdr.u32(sf.version); hdr.u32(0); hdr.u8(sf.endian); hdr.bytes(sf.reserved);
   hdr.u32(metaLen); hdr.i64(total); hdr.i64(dataOffset); hdr.i64(sf.unknown);
   mw.b.set(hdr.out(), 0);
-  const sceneNew = new Uint8Array(total); sceneNew.set(mw.out().subarray(0, dataOffset)); sceneNew.set(dataBytes, dataOffset);
-  const out = TA.rebuildBundle(b, idx, sceneNew);
-  verifyPatched(buf, out, rmObj.pathId, newObjs.length);
+  const out = new Uint8Array(total); out.set(mw.out().subarray(0, dataOffset)); out.set(dataBytes, dataOffset);
+  return out;
+}
+
+// Hash asli kelas game (diambil dari bundle Time Attack buatan Unity): scriptId tipe, dan oldHash tipe = m_PropertiesHash MonoScript.
+const H = x => Uint8Array.from(x.match(/../g).map(v => parseInt(v, 16)));
+const REAL = {
+  LapManager: { sid: H('2851d6ebaa800190c3538f888aea33d9'), props: H('40c4966ed91ff649350b8e0dc7c38785') },
+  LapCheckZone: { sid: H('4bded14625a88850f5f50abf27f6cd65'), props: H('77fb6bdeec66ee1e0e15fde402e9f6d0') }
+};
+
+// cfg: { sameStartFinish, enableSectors, defaultVisual, gates:[{x,y,z,fx,fz,width,height,sectorEnd}] }
+// Persis seperti Unity: MonoScript LapManager/LapCheckZone (Assembly-CSharp, tanpa namespace) ditaruh di sharedAssets,
+// scene menunjuknya lewat file eksternal (fileID 1) dan memakai hash asli kelasnya.
+function patchBundle(buf, cfg) {
+  const b = TA.parseBundle(buf), idx = sceneIndex(b), sIdx = sharedIndex(b);
+  if (sIdx < 0) throw new Error('Node sharedAssets tidak ditemukan di bundle ini.');
+  const node = b.nodes[idx], snode = b.nodes[sIdx];
+  const sf = TA.parseSF(TA.readRange(b, node.offset, node.offset + node.size)), le = sf.endian === 0;
+  const sa = TA.parseSF(TA.readRange(b, snode.offset, snode.offset + snode.size)), sle = sa.endian === 0;
+  if (cfg.gates.length < 2) throw new Error('Minimal 2 gerbang');
+  const rms = sf.objects.filter(o => { const t = sf.types[o.typeIdx]; return t.classId === 114 && t.root.children.some(c => c.name === 'lapManager'); });
+  if (rms.length !== 1) throw new Error('RaceManager tidak ditemukan (atau lebih dari satu) di bundle ini.');
+  const rmObj = rms[0], rmType = sf.types[rmObj.typeIdx], rmVal = TA.readObj(sf, rmObj.pathId);
+  if (rmVal.lapManager.m_PathID !== 0) throw new Error('Map ini sudah punya Time Attack (LapManager). Penggantian belum didukung.');
+  const goType = sf.types.findIndex(t => t.classId === 1), trType = sf.types.findIndex(t => t.classId === 4);
+  const baseMB = sf.types.find(t => t.classId === 114 && t.root.children.length === 4);
+  if (goType < 0 || trType < 0 || !baseMB) throw new Error('Template tipe tidak lengkap');
+
+  // MonoScript di sharedAssets
+  const msTi = sa.types.findIndex(t => t.classId === 115); if (msTi < 0) throw new Error('Tipe MonoScript tidak ditemukan');
+  const msT = sa.types[msTi], msObjs = sa.objects.filter(o => o.typeIdx === msTi);
+  if (!msObjs.length) throw new Error('Tidak ada MonoScript di sharedAssets');
+  const readMS = o => TA.readVal(msT.root, new R(TA.objBytes(sa, o), sle));
+  const msVal = readMS(msObjs[0]);
+  const shIds = new Set(msObjs.map(o => o.pathId));
+  const ref = sf.scripts.find(x => x.fileIdx > 0 && shIds.has(x.id));
+  if (!ref) throw new Error('Tabel script scene tidak menunjuk ke sharedAssets');
+  const fSh = ref.fileIdx;
+  let sid = Math.max(...sa.objects.map(o => o.pathId)) + 1;
+  const sharedNew = [];
+  const mkScript = name => {
+    for (const o of msObjs) { const v = readMS(o); if (v.m_ClassName === name && !v.m_Namespace) return o.pathId; }
+    const v = JSON.parse(JSON.stringify(msVal)); v.m_Name = name; v.m_ClassName = name; v.m_Namespace = ''; v.m_AssemblyName = 'Assembly-CSharp'; v.m_ExecutionOrder = 0;
+    Object.keys(v.m_PropertiesHash).forEach((k, i) => { v.m_PropertiesHash[k] = REAL[name].props[i]; });
+    const pid = sid++; sharedNew.push({ pathId: pid, typeIdx: msTi, bytes: writeObjBytes(msT.root, v, sle) }); return pid;
+  };
+  const sLM = mkScript('LapManager'), sZ = mkScript('LapCheckZone');
+
+  // tipe baru di scene
+  const newTypes = [];
+  const addType = t => { newTypes.push(t); return sf.types.length + newTypes.length - 1; };
+  const sIdxLM = sf.scripts.length, sIdxZ = sf.scripts.length + 1;
+  const tLM = addType({ classId: 114, stripped: 0, scriptIdx: sIdxLM, scriptId: REAL.LapManager.sid, oldHash: REAL.LapManager.props, root: makeMBType(baseMB, ['sameStartFinish', 'enableSectors']), deps: [] });
+  const tZ = addType({ classId: 114, stripped: 0, scriptIdx: sIdxZ, scriptId: REAL.LapCheckZone.sid, oldHash: REAL.LapCheckZone.props, root: makeMBType(baseMB, ['snapToGround', 'sectorEnd', 'defaultVisual']), deps: [] });
+  const typeOf = i => i < sf.types.length ? sf.types[i] : newTypes[i - sf.types.length];
+
+  let nid = Math.max(...sf.objects.map(o => o.pathId)) + 1;
+  const newObjs = [];
+  const add = (typeIdx, val) => { const pid = nid++; newObjs.push({ pathId: pid, typeIdx, bytes: writeObjBytes(typeOf(typeIdx).root, val, le) }); return pid; };
+  const pp = id => ({ m_FileID: 0, m_PathID: id });
+  const nGate = cfg.gates.length;
+  const base = nid, idLMGO = base, idLMTR = base + 1, idLMMB = base + 2;
+  const gate = i => ({ go: base + 3 + i * 3, tr: base + 4 + i * 3, mb: base + 5 + i * 3 });
+  const goVal = (name, comps) => ({ m_Component: comps.map(c => ({ component: pp(c) })), m_Layer: 0, m_Name: name, m_Tag: 0, m_IsActive: true });
+  const trVal = (pos, rot, sc, kids, father, goId) => ({ m_GameObject: pp(goId), m_LocalRotation: rot, m_LocalPosition: pos, m_LocalScale: sc, m_Children: kids.map(pp), m_Father: pp(father) });
+  const mbBase = (goId, scriptId) => ({ m_GameObject: pp(goId), m_Enabled: 1, m_Script: { m_FileID: fSh, m_PathID: scriptId }, m_Name: '' });
+  const check = id => { if (nid !== id) throw new Error('urutan id tidak cocok'); };
+  check(idLMGO); add(goType, goVal('Lap Manager', [idLMTR, idLMMB]));
+  add(trType, trVal({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, { x: 1, y: 1, z: 1 }, cfg.gates.map((_, i) => gate(i).tr), 0, idLMGO));
+  add(tLM, { ...mbBase(idLMGO, sLM), sameStartFinish: cfg.sameStartFinish ? 1 : 0, enableSectors: cfg.enableSectors ? 1 : 0 });
+  cfg.gates.forEach((g, i) => {
+    const ids = gate(i), len = Math.hypot(g.fx, g.fz) || 1;
+    check(ids.go); add(goType, goVal('Check' + i, [ids.tr, ids.mb]));
+    add(trType, trVal({ x: g.x, y: g.y, z: g.z }, quatYaw(g.fx / len, g.fz / len), { x: g.width, y: g.height, z: 1 }, [], idLMTR, ids.go));
+    add(tZ, { ...mbBase(ids.go, sZ), snapToGround: 1, sectorEnd: (i > 0 && g.sectorEnd) ? 1 : 0, defaultVisual: cfg.defaultVisual === false ? 0 : 1 });
+  });
+
+  rmVal.lapManager = pp(idLMMB);
+  const rmBytes = writeObjBytes(rmType.root, rmVal, le);
+  const sceneNew = buildSF(sf, { newTypes, newObjs, newScripts: [{ fileIdx: fSh, id: sLM }, { fileIdx: fSh, id: sZ }], replace: new Map([[rmObj.pathId, rmBytes]]) });
+  const sharedNewBytes = sharedNew.length ? buildSF(sa, { newObjs: sharedNew }) : null;
+  const repl = new Map([[idx, sceneNew]]); if (sharedNewBytes) repl.set(sIdx, sharedNewBytes);
+  const out = rebuildBundleNodes(b, repl);
+  verifyPatched(buf, out, rmObj.pathId, newObjs.length, sharedNew.length, idx, sIdx);
   return { bytes: out, info: { newObjects: newObjs.length, raceManager: rmObj.pathId, lapManagerId: idLMMB, sceneBytes: sceneNew.length } };
 }
 
-// Pemeriksaan hasil sebelum boleh diunduh: aturan ketat LZ4 seperti liblz4 milik Unity, bagian lama bundle identik, objek lama scene tak berubah.
+// Pemeriksaan hasil sebelum boleh diunduh: LZ4 ketat seperti liblz4 Unity, node lain identik, objek lama tak berubah, referensi script valid.
 function lz4Strict(src, dl) {
   const n = src.length; let s = 0, d = 0;
   for (;;) {
@@ -881,44 +933,45 @@ function lz4Strict(src, dl) {
     d += ml;
   }
 }
-function verifyPatched(origBuf, outBuf, rmId, nNew) {
+function sameBytes(x, y) { if (x.length !== y.length) return false; for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return false; return true; }
+function verifyPatched(origBuf, outBuf, rmId, nNew, nShNew, idx, sIdx) {
   const fail = m => { throw new Error('Pemeriksaan hasil gagal: ' + m); };
   const a = TA.parseBundle(origBuf), c = TA.parseBundle(outBuf);
   if (c.size !== outBuf.length) fail('ukuran header tidak cocok');
   if (c.nodes.length !== a.nodes.length) fail('jumlah node berubah');
-  const last = a.nodes.length - 1, keep = Math.floor(a.nodes[last].offset / BLOCK);
-  for (let i = 0; i < last; i++) { const x = a.nodes[i], y = c.nodes[i]; if (x.offset !== y.offset || x.size !== y.size || x.flags !== y.flags || x.name !== y.name) fail('node ' + x.name + ' berubah'); }
-  for (let k = 0; k < keep; k++) {
-    const x = a.blocks[k], y = c.blocks[k]; if (x.us !== y.us || x.cs !== y.cs || x.fl !== y.fl) fail('blok ' + k + ' berubah');
-    const p = a.buf.subarray(a.dataStart + x.coff, a.dataStart + x.coff + x.cs), q = c.buf.subarray(c.dataStart + y.coff, c.dataStart + y.coff + y.cs);
-    for (let j = 0; j < p.length; j++) if (p[j] !== q[j]) fail('isi blok ' + k + ' berubah');
-  }
-  const lastB = c.blocks[c.blocks.length - 1];
-  if (c.totalU !== c.nodes[last].offset + c.nodes[last].size) fail('total data tak cocok dengan node scene');
+  a.nodes.forEach((x, i) => { const y = c.nodes[i]; if (x.name !== y.name || x.flags !== y.flags) fail('node ' + x.name + ' berubah'); });
+  let sum = 0; c.nodes.forEach((n, i) => { if (n.offset !== sum) fail('node ' + n.name + ' tidak berurutan'); sum += n.size; });
+  if (c.totalU !== sum) fail('total data tak cocok dengan node');
   c.blocks.forEach((bl, k) => {
     if (k < c.blocks.length - 1 && bl.us !== BLOCK) fail('ukuran blok ' + k + ' tak seragam');
     const raw = c.buf.subarray(c.dataStart + bl.coff, c.dataStart + bl.coff + bl.cs);
-    if ((bl.fl & 0x3f) === 2 && k >= keep && !lz4Strict(raw, bl.us)) fail('blok LZ4 ' + k + ' tidak valid');
+    if ((bl.fl & 0x3f) === 2 && !lz4Strict(raw, bl.us)) fail('blok LZ4 ' + k + ' tidak valid');
     if ((bl.fl & 0x3f) === 0 && raw.length !== bl.us) fail('blok mentah ' + k + ' salah ukuran');
   });
-  const endData = c.dataStart + lastB.coff + lastB.cs;
-  if (!(c.flags & 0x80) && endData !== outBuf.length) fail('ada sisa byte di akhir file');
-  const nA = a.nodes[last], nC = c.nodes[last];
-  const sa = TA.parseSF(TA.readRange(a, nA.offset, nA.offset + nA.size)), sc = TA.readRange(c, nC.offset, nC.offset + nC.size), sb = TA.parseSF(sc);
-  if (sb.fileSize !== sc.length) fail('fileSize scene tidak cocok');
-  if (sb.dataOffset % 16) fail('dataOffset scene tidak rata 16');
-  if (sb.objects.length !== sa.objects.length + nNew) fail('jumlah objek scene');
-  sb.objects.forEach(o => { if (o.byteStart + o.byteSize > sc.length - sb.dataOffset) fail('objek ' + o.pathId + ' di luar data'); if (o.byteStart % 8) fail('objek ' + o.pathId + ' tidak rata 8'); });
-  sa.objects.forEach((o, i) => {
-    const q = sb.objects[i]; if (q.pathId !== o.pathId || q.typeIdx !== o.typeIdx || q.byteSize !== o.byteSize) fail('tabel objek ' + o.pathId + ' berubah');
-    if (o.pathId === rmId) return;
-    const x = TA.objBytes(sa, o), y = TA.objBytes(sb, q); for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) fail('objek asli ' + o.pathId + ' berubah');
-  });
+  a.nodes.forEach((x, i) => { if (i === idx || i === sIdx) return; if (!sameBytes(TA.readRange(a, x.offset, x.offset + x.size), TA.readRange(c, c.nodes[i].offset, c.nodes[i].offset + c.nodes[i].size))) fail('node ' + x.name + ' tidak identik'); });
+  const checkSF = (nm, A, B, extra, skipId) => {
+    if (B.fileSize !== B.u8.length) fail('fileSize ' + nm + ' tidak cocok');
+    if (B.dataOffset % 16) fail('dataOffset ' + nm + ' tidak rata 16');
+    if (B.objects.length !== A.objects.length + extra) fail('jumlah objek ' + nm);
+    B.objects.forEach(o => { if (o.byteStart + o.byteSize > B.u8.length - B.dataOffset) fail('objek ' + o.pathId + ' di luar data'); if (o.byteStart % 8) fail('objek ' + o.pathId + ' tidak rata 8'); });
+    A.objects.forEach((o, i) => {
+      const q = B.objects[i]; if (q.pathId !== o.pathId || q.typeIdx !== o.typeIdx || q.byteSize !== o.byteSize) fail('tabel objek ' + o.pathId + ' berubah');
+      if (o.pathId === skipId) return;
+      if (!sameBytes(TA.objBytes(A, o), TA.objBytes(B, q))) fail('objek asli ' + o.pathId + ' berubah');
+    });
+  };
+  const nA = a.nodes[sIdx], nC = c.nodes[sIdx];
+  const saA = TA.parseSF(TA.readRange(a, nA.offset, nA.offset + nA.size)), saC = TA.parseSF(TA.readRange(c, nC.offset, nC.offset + nC.size));
+  checkSF('sharedAssets', saA, saC, nShNew, -1);
+  const newShared = new Set(saC.objects.slice(saA.objects.length).map(o => { if (saC.types[o.typeIdx].classId !== 115) fail('objek baru sharedAssets bukan MonoScript'); return o.pathId; }));
+  const sA = a.nodes[idx], sC = c.nodes[idx];
+  const sb0 = TA.parseSF(TA.readRange(a, sA.offset, sA.offset + sA.size)), sb = TA.parseSF(TA.readRange(c, sC.offset, sC.offset + sC.size));
+  checkSF('scene', sb0, sb, nNew, rmId);
   sb.types.forEach((t, i) => { if (t.classId === 114 && (t.scriptIdx < 0 || t.scriptIdx >= sb.scripts.length)) fail('tipe ' + i + ' tanpa script'); });
-  sb.scripts.forEach(s2 => { if (s2.fileIdx === 0) { const o = sb.byPath.get(s2.id); if (!o || sb.types[o.typeIdx].classId !== 115) fail('script lokal ' + s2.id + ' tidak ada'); } });
-  sb.objects.forEach(o => { const t = sb.types[o.typeIdx]; if (t.classId === 114) { const v = TA.readObj(sb, o.pathId), sp = v.m_Script; if (sp.m_FileID === 0 && sp.m_PathID && !sb.byPath.has(sp.m_PathID)) fail('m_Script objek ' + o.pathId + ' menunjuk ke objek yang tidak ada'); } });
+  sb.scripts.slice(sb0.scripts.length).forEach(s2 => { if (s2.fileIdx === 0 || !newShared.has(s2.id) && !saC.byPath.has(s2.id)) fail('entri script baru ' + s2.id + ' tidak menunjuk ke sharedAssets'); });
+  sb.objects.slice(sb0.objects.length).forEach(o => { const t = sb.types[o.typeIdx]; if (t.classId === 114) { const sp = TA.readObj(sb, o.pathId).m_Script; if (sp.m_FileID === 0 || !saC.byPath.has(sp.m_PathID)) fail('m_Script objek ' + o.pathId + ' tidak valid'); } });
 }
-TA.patchBundle = patchBundle; TA.verifyPatched = verifyPatched;
+TA.patchBundle = patchBundle; TA.verifyPatched = verifyPatched; TA.rebuildBundleNodes = rebuildBundleNodes;
 })(TA);
 
 // ===== TA core part 4: geometri untuk peta atas =====
@@ -935,7 +988,7 @@ function qrot(q, v) { // rotasi vektor v oleh quaternion q
 function qmul(a, b) { return { x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z }; }
 
 function loadScene(buf) {
-  const b = TA.parseBundle(buf), idx = b.nodes.length - 1, node = b.nodes[idx];
+  const b = TA.parseBundle(buf), idx = TA.sceneIndex(b), node = b.nodes[idx];
   const sf = TA.parseSF(TA.readRange(b, node.offset, node.offset + node.size));
   const sc = { b, sf, tr: new Map(), go: new Map() };
   for (const o of sf.objects) {
@@ -1154,9 +1207,7 @@ function open(opts) {
     <div id="te_sel"></div><h2>Daftar gerbang</h2><div id="te_list"></div>
     <div id="te_val" class="mut"></div>
     <label class="row"><input type="checkbox" id="te_vis">Tampilan gerbang bawaan game (Default Visual)</label>
-    <div class="mut">Matikan jika game force close. Gerbang tetap menghitung lap, hanya tampilan di lintasan yang hilang.</div>
-    <div class="mut">Assembly komponen Time Attack (di game: FRL.Race.LapGate)</div><input type="text" id="te_asm" value="FRL.Race.LapGate" autocapitalize="off" autocorrect="off" spellcheck="false">
-    <div class="mut">Namespace class (kosongkan jika tanpa namespace)</div><input type="text" id="te_ns" value="" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="mut">Tampilan gerbang bawaan game. Matikan jika Anda memasang model gerbang sendiri; lap tetap dihitung.</div>
     <button id="te_apply">Terapkan ke bundle</button><div id="te_out"></div>
   </div></div>`;
   document.body.appendChild(ov);
@@ -1301,10 +1352,8 @@ function open(opts) {
   };
   $('te_same').onchange = e => { S.o.same = e.target.checked; save(); renderAll(); };
   $('te_sec').onchange = e => { S.o.sectors = e.target.checked; save(); renderAll(); };
-  try { $('te_asm').value = localStorage.getItem('frl_te_asm') || 'FRL.Race.LapGate'; $('te_ns').value = localStorage.getItem('frl_te_ns') || ''; } catch {}
-  try { $('te_vis').checked = localStorage.getItem('frl_te_vis') === '1'; } catch {}
-  $('te_vis').onchange = () => { try { localStorage.setItem('frl_te_vis', $('te_vis').checked ? '1' : '0'); } catch {} };
-  $('te_asm').onchange = $('te_ns').onchange = () => { try { localStorage.setItem('frl_te_asm', $('te_asm').value.trim()); localStorage.setItem('frl_te_ns', $('te_ns').value.trim()); } catch {} };
+  try { $('te_vis').checked = localStorage.getItem('frl_te_vis2') !== '0'; } catch {}
+  $('te_vis').onchange = () => { try { localStorage.setItem('frl_te_vis2', $('te_vis').checked ? '1' : '0'); } catch {} };
   $('te_h').onchange = e => { S.o.height = Math.min(12, Math.max(3, +e.target.value || 5)); e.target.value = S.o.height; save(); };
   window.addEventListener('resize', () => { if (S.rs) { sizeCanvas(); draw(); } });
 
@@ -1313,7 +1362,7 @@ function open(opts) {
     const out = $('te_out'); out.innerHTML = '<div class="mut">Memproses...</div>'; $('te_apply').disabled = true; await tick();
     try {
       const cfg = L.toConfig(S.gates, S.rs, S.sc, S.o), res = {}, lines = [];
-      cfg.defaultVisual = $('te_vis').checked; cfg.assembly = $('te_asm').value.trim() || 'FRL.Race.LapGate'; cfg.ns = $('te_ns').value.trim();
+      cfg.defaultVisual = $('te_vis').checked;
       for (const [key, label, fname] of [['and', 'Android', 'Android.track'], ['ios', 'iOS', 'iOS.track']]) {
         if (!S.files[key]) continue;
         const r = TA.patchBundle(S.files[key], cfg), v = TA.loadScene(new Uint8Array(r.bytes));
